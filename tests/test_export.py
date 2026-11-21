@@ -7,7 +7,7 @@ import pytest
 from typer.testing import CliRunner
 
 from msmail.cli import app
-from msmail.core import auth, graph, mail
+from msmail.core import auth, files, graph, mail
 
 
 runner = CliRunner()
@@ -150,7 +150,7 @@ def test_export_failures_preserve_old_file_and_remove_temporary_data(mailbox, mo
         raise OSError(errno.ENOSPC, "Synthetic disk full")
 
     if failure == "write":
-        original = mail.tempfile.NamedTemporaryFile
+        original = files.tempfile.NamedTemporaryFile
 
         def temporary(**kwargs):
             output = original(**kwargs)
@@ -164,10 +164,10 @@ def test_export_failures_preserve_old_file_and_remove_temporary_data(mailbox, mo
             output.write = partial_write
             return output
 
-        monkeypatch.setattr(mail.tempfile, "NamedTemporaryFile", temporary)
+        monkeypatch.setattr(files.tempfile, "NamedTemporaryFile", temporary)
     else:
         operation = "fsync" if failure == "sync" else "replace" if existing else "link"
-        monkeypatch.setattr(mail.os, operation, fail)
+        monkeypatch.setattr(files.os, operation, fail)
 
     args = ["export", "1", "--to", str(destination)] + (["--overwrite"] if existing else [])
     result = runner.invoke(app, args)
@@ -185,7 +185,7 @@ def test_export_publishes_only_after_complete_private_file_is_synced(mailbox, mo
     destination = tmp_path / "message.eml"
     if existing:
         destination.write_bytes(b"existing")
-    sync = mail.os.fsync
+    sync = files.os.fsync
     seen = []
 
     def inspect(descriptor):
@@ -198,7 +198,7 @@ def test_export_publishes_only_after_complete_private_file_is_synced(mailbox, mo
         seen.append(True)
         sync(descriptor)
 
-    monkeypatch.setattr(mail.os, "fsync", inspect)
+    monkeypatch.setattr(files.os, "fsync", inspect)
     mail.export_message("1", destination=str(destination), overwrite=existing)
     assert seen == [True]
     assert destination.read_bytes() == MIME
@@ -207,13 +207,13 @@ def test_export_publishes_only_after_complete_private_file_is_synced(mailbox, mo
 
 def test_export_refuses_destination_created_just_before_publication(mailbox, monkeypatch, tmp_path):
     destination = tmp_path / "message.eml"
-    link = mail.os.link
+    link = files.os.link
 
     def race(source, target):
         destination.write_bytes(b"concurrent export")
         link(source, target)
 
-    monkeypatch.setattr(mail.os, "link", race)
+    monkeypatch.setattr(files.os, "link", race)
     result = runner.invoke(app, ["export", "1", "--to", str(destination)])
     assert result.exit_code == 1
     assert destination.read_bytes() == b"concurrent export"

@@ -4,8 +4,6 @@ from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, time, timezone
 import json
 import logging
-import os
-import tempfile
 from pathlib import Path
 from typing import Any, Literal, Optional
 
@@ -13,6 +11,7 @@ from msmail.core import attachments as attachment_files
 from msmail.core import auth, cursors, graph, mime, smime
 from msmail.core.attachments import SavedAttachment
 from msmail.core.errors import MsmailError
+from msmail.core.files import atomic_write
 
 
 Folder = Literal["inbox", "drafts", "sentitems", "deleteditems", "junkemail"]
@@ -488,11 +487,10 @@ def _collect_pages(
     for the next page and whether the page ceiling cut the result short.
     """
     values: list[dict[str, Any]] = []
+    response = graph.get_json(path, access_token, params=params)
     if single_page:
-        response = graph.get_json(path, access_token, params=params, follow_redirects=False)
         # Never trim a server page: its nextLink starts after the entire page.
         return response.get("value") or [], response.get("@odata.nextLink"), False
-    response = graph.get_json(path, access_token, params=params)
     pages = 1
     while True:
         values.extend(response.get("value") or [])
@@ -585,7 +583,7 @@ def continue_page(cursor: str, *, source: str, account_email: Optional[str] = No
     if account.email.casefold() != state.account.casefold():
         raise ValueError("The authenticated account conflicts with the cursor account.")
     try:
-        response = graph.get_json(state.next_link, access_token, follow_redirects=False)
+        response = graph.get_json(state.next_link, access_token)
     except graph.GraphError as exc:
         raise graph.GraphError(
             "Could not continue the mail cursor; retry or start a new --page-json query. "
@@ -906,26 +904,7 @@ def export_message(
         raise FileExistsError(f"File already exists: {path}. Use --overwrite to replace it.")
     message_id, resolved_account = resolve_message_reference(reference, account_email)
     data, account = get_message_mime(message_id, account_email=resolved_account)
-    temporary_path = None
-    try:
-        # Same-directory staging permits atomic publication on one filesystem.
-        # NamedTemporaryFile creates private files (0600 on POSIX).
-        with tempfile.NamedTemporaryFile(
-            mode="wb", prefix=".msmail-export-", suffix=".tmp", dir=path.parent, delete=False,
-        ) as output:
-            temporary_path = Path(output.name)
-            output.write(data)
-            output.flush()
-            os.fsync(output.fileno())
-        if overwrite:
-            os.replace(temporary_path, path)
-        else:
-            # Unlike rename/replace, link fails if another writer created the
-            # destination meanwhile. Never fall back to a non-atomic copy.
-            os.link(temporary_path, path)
-    finally:
-        if temporary_path is not None:
-            temporary_path.unlink(missing_ok=True)
+    atomic_write(path, data, overwrite=overwrite)
     return ExportMessageResult(account=account, id=message_id, path=str(path), size=len(data))
 
 

@@ -189,5 +189,19 @@ def test_page_requests_refuse_redirects_without_sending_token_to_target(monkeypa
     monkeypatch.setattr(graph.request, "build_opener", lambda *handlers: build_opener(*handlers, RedirectResponse()))
     source = "https://graph.microsoft.com/v1.0/me/messages"
     with pytest.raises(graph.GraphError):
-        graph.get_json(source, "synthetic-token", follow_redirects=False)
+        graph.get_json(source, "synthetic-token")
     assert requests == [source]
+
+
+@pytest.mark.parametrize("url", [
+    "https://other.example.invalid/messages",
+    "http://graph.microsoft.com/v1.0/me",
+    "//other.example.invalid/messages",
+    "https://user@graph.microsoft.com/me",
+    "https://graph.microsoft.com:8443/me",
+    "https://[invalid/me",
+])
+def test_authenticated_requests_validate_origin_before_opening(monkeypatch, url):
+    monkeypatch.setattr(graph.request, "build_opener", lambda *a: pytest.fail("unexpected HTTP transport"))
+    with pytest.raises(graph.GraphError):
+        graph.get_bytes(url, "synthetic-token")

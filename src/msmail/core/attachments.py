@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
+from msmail.core.files import atomic_write
+
 
 @dataclass(frozen=True)
 class FileAttachment:
@@ -57,20 +59,6 @@ def safe_name(name: str, fallback: str) -> str:
     return cleaned.replace("\x00", "_")
 
 
-def unique_path(directory: Path, filename: str, overwrite: bool) -> Path:
-    target = directory / filename
-    if overwrite or not target.exists():
-        return target
-
-    stem = target.stem
-    suffix = target.suffix
-    for counter in range(1, 1000):
-        candidate = directory / f"{stem}-{counter}{suffix}"
-        if not candidate.exists():
-            return candidate
-    raise ValueError(f"Could not choose a unique filename for {filename}")
-
-
 def save(
     attachments: Iterable[FileAttachment], *, destination: Path,
     include_inline: bool = False, overwrite: bool = False,
@@ -93,7 +81,6 @@ def save(
                 data = base64.b64decode(data, validate=True)
             except ValueError as exc:
                 raise ValueError(f"Attachment content is not valid base64: {filename}") from exc
-        target = unique_path(destination, filename, overwrite)
-        target.write_bytes(data)
+        target = atomic_write(destination / filename, data, overwrite=overwrite, numbered=True)
         saved.append(SavedAttachment(filename, str(target), len(data)))
     return saved, skipped

@@ -222,3 +222,11 @@ def test_more_alone_is_accepted(monkeypatch):
     result = runner.invoke(app, ["list", "--more"])
 
     assert result.exit_code == 0
+
+
+def test_more_refuses_a_cached_foreign_destination(monkeypatch):
+    monkeypatch.setattr(mail.auth, "get_access_token", lambda account: ("synthetic-token", Account()))
+    monkeypatch.setattr(mail.graph.request, "build_opener", lambda *a: pytest.fail("unexpected HTTP transport"))
+    mail.save_last_list(Account.email, [], next_link="https://other.example.invalid/messages")
+    with pytest.raises(ValueError, match="saved page cursor"):
+        mail.list_more()

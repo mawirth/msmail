@@ -39,11 +39,8 @@ def mailbox(monkeypatch):
         token_accounts.append(email)
         return "synthetic-token", SimpleNamespace(email=email)
 
-    redirects = []
-
-    def get_json(path, access_token, params=None, *, follow_redirects=True):
+    def get_json(path, access_token, params=None):
         requests.append((path, access_token, params))
-        redirects.append(follow_redirects)
         source = "list" if "mailfolders" in path.lower() else "search"
         if params is not None:
             query = params.get("$search", params.get("$filter", ""))
@@ -62,7 +59,7 @@ def mailbox(monkeypatch):
     monkeypatch.setattr(auth, "get_access_token", token)
     monkeypatch.setattr(auth, "resolve_account_email", lambda email=None: (email or active[0]).strip().lower())
     monkeypatch.setattr(graph, "get_json", get_json)
-    return SimpleNamespace(active=active, tokens=token_accounts, requests=requests, redirects=redirects)
+    return SimpleNamespace(active=active, tokens=token_accounts, requests=requests)
 
 
 def invoke_page(args):
@@ -118,7 +115,6 @@ def test_page_mode_never_accesses_last_list(mailbox, monkeypatch, source):
     monkeypatch.setattr(mail, "save_last_list", forbidden)
     first = invoke_page(start_args(source, "alice"))
     invoke_page([source, "--cursor", first["next_cursor"]])
-    assert mailbox.redirects == [False, False]
 
 
 def test_cursor_pins_account_after_active_account_changes(mailbox):

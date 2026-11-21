@@ -34,7 +34,7 @@ class GraphError(MsmailError):
 class _NoRedirect(request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         fp.close()
-        raise GraphError("Graph redirected a mail page request; refusing to follow it.")
+        raise GraphError("Graph redirected an authenticated request; refusing to follow it.")
 
 
 def quote_path_segment(value: str) -> str:
@@ -42,7 +42,14 @@ def quote_path_segment(value: str) -> str:
 
 
 def _absolute_url(path: str, params: Optional[Mapping[str, str]] = None) -> str:
-    url = path if path.startswith("https://") else GRAPH_BASE_URL + path
+    if path.startswith("/") and not path.startswith("//"):
+        url = GRAPH_BASE_URL + path
+    elif path.startswith("https://"):
+        url = path
+    else:
+        raise GraphError("Invalid Graph request URL.")
+    if any(ord(char) < 33 or ord(char) == 127 for char in url):
+        raise GraphError("Invalid Graph request URL.")
     if params:
         separator = "&" if "?" in url else "?"
         url = url + separator + parse.urlencode(params)
@@ -69,14 +76,19 @@ def _request(
     headers: Optional[Mapping[str, str]] = None,
     accept: str = "application/json",
     timeout: int = DEFAULT_TIMEOUT,
-    follow_redirects: bool = True,
 ) -> bytes:
     url = _absolute_url(path, params)
     request_headers = {"Accept": accept}
     if access_token:
+        try:
+            target = parse.urlsplit(url)
+        except ValueError as exc:
+            raise GraphError("Invalid Graph request URL.") from exc
+        if target.scheme != "https" or target.netloc.lower() != "graph.microsoft.com":
+            raise GraphError("Refusing to send credentials outside Microsoft Graph.")
         request_headers["Authorization"] = f"Bearer {access_token}"
     request_headers.update(headers or {})
-    open_request = request.urlopen if follow_redirects else request.build_opener(_NoRedirect()).open
+    open_request = request.build_opener(_NoRedirect()).open if access_token else request.urlopen
 
     for attempt in range(MAX_ATTEMPTS):
         graph_request = request.Request(
@@ -113,11 +125,9 @@ def get_json(
     path: str,
     access_token: str,
     params: Optional[Mapping[str, str]] = None,
-    *,
-    follow_redirects: bool = True,
 ) -> dict[str, Any]:
     return _json_response(_request(
-        "GET", path, access_token=access_token, params=params, follow_redirects=follow_redirects,
+        "GET", path, access_token=access_token, params=params,
     ))
 
 

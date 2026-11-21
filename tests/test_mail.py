@@ -1,3 +1,7 @@
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Barrier
+
 import pytest
 
 from msmail.core import attachments, mail
@@ -973,3 +977,34 @@ def test_graph_and_mime_attachment_saving_agree(monkeypatch, tmp_path, source, i
     assert result.skipped == (1 if include_inline else 2)
     assert not (tmp_path / 'smime.p7s').exists()
     assert (tmp_path / 'image.png').exists() == include_inline
+
+
+def test_simultaneous_attachment_saves_claim_separate_private_files(tmp_path):
+    ready = Barrier(2)
+
+    def save_one(data):
+        part = attachments.FileAttachment("notes.txt", "text/plain", data)
+        ready.wait(timeout=5)
+        saved, _ = attachments.save([part], destination=tmp_path)
+        return Path(saved[0].path)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = pool.map(save_one, (b"first", b"second"))
+    assert (first.read_bytes(), second.read_bytes()) == (b"first", b"second")
+    assert {first.name, second.name} == {"notes.txt", "notes-1.txt"}
+    assert set(tmp_path.iterdir()) == {first, second}
+    assert all(path.stat().st_mode & 0o777 == 0o600 for path in (first, second))
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_saving_attachment_preserves_target_of_existing_symlink(tmp_path, overwrite):
+    original = tmp_path / "original.txt"
+    original.write_bytes(b"original")
+    link = tmp_path / "notes.txt"
+    link.symlink_to(original)
+    part = attachments.FileAttachment(link.name, "text/plain", b"saved")
+    saved, _ = attachments.save([part], destination=tmp_path, overwrite=overwrite)
+    result = Path(saved[0].path)
+    assert result.name == ("notes.txt" if overwrite else "notes-1.txt")
+    assert result.read_bytes() == b"saved"
+    assert original.read_bytes() == b"original"

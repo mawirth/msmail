@@ -361,7 +361,9 @@ message instead.
 Saving follows all attachment pages and includes empty files. Inline images
 require `--inline`, including when using `--decrypt` or `--verify-smime`.
 Existing files are preserved using numbered filenames unless `--overwrite` is
-specified. S/MIME signature/encryption containers are skipped.
+specified. Each file is published atomically with owner-only permissions on
+POSIX, including decrypted attachments. Saving without `--overwrite` requires a
+destination filesystem that supports hard links. S/MIME containers are skipped.
 
 ## Managing Messages
 
@@ -483,8 +485,8 @@ is wrong, so it also works as a health check in scripts.
 
 **The sign-in is refused, or approval never appears.** On Microsoft 365 the
 requested permissions may need administrator approval for your tenant. msmail
-asks for `Mail.ReadWrite`, `Mail.Send`, `User.Read`, `People.Read` and
-`Contacts.Read`. If your organisation blocks the default client, register your
+asks for `Mail.ReadWrite`, `Mail.Send` and `User.Read`. Updating msmail leaves
+previously granted permissions in place. If your organisation blocks the default client, register your
 own application and point msmail at it:
 
 ```sh

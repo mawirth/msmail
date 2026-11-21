@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Restrict Graph bearer tokens to the Microsoft Graph HTTPS endpoint and reject
+  redirects on authenticated requests, including cached pagination links.
+- Store S/MIME certificates separately for recipient addresses that previously
+  shared a filename. Check the address and E-mail Protection usage before encryption.
+- Save attachments atomically with private POSIX permissions. Concurrent saves
+  without `--overwrite` claim separate filenames, including for decrypted files.
+- Drop the unused `People.Read` and `Contacts.Read` permissions from sign-in requests.
+
 - Publish EML exports atomically after writing and syncing a private temporary
   file in the destination directory. Preserve old files on write/sync failures
   and retain race-safe no-overwrite behavior; clean temporary data on failure.

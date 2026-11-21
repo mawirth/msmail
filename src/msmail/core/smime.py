@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from email.message import EmailMessage
 from email.policy import SMTP
+from hashlib import sha256
 from pathlib import Path
 import shutil
 import subprocess
@@ -294,10 +295,15 @@ def setup(
 
 
 def _recipient_filename(email: str) -> str:
-    # account_key keeps alphanumerics and @._- and replaces everything else,
-    # so a recipient address can never escape the recipients directory. Plain
-    # addresses are unchanged, existing files keep resolving.
-    return auth.account_key(email)
+    normalized = email.strip().lower()
+    # Keep simple filenames. A legacy underscore could also have meant '+' or
+    # another character; reserve a separate namespace for all ambiguous names.
+    if (
+        normalized.isascii() and normalized == auth.account_key(normalized)
+        and "_" not in normalized and len(normalized) <= 251
+    ):
+        return normalized
+    return "%" + sha256(normalized.encode("utf-8")).hexdigest()
 
 
 def import_recipient_certificate(
@@ -317,8 +323,8 @@ def import_recipient_certificate(
 
     target_email = (email or (info.emails[0] if info.emails else "")).strip().lower()
     if not target_email:
-        raise ValueError("Recipient certificate has no email address; pass --email explicitly.")
-    if info.emails and target_email not in info.emails:
+        raise ValueError("A recipient certificate must contain an email address.")
+    if target_email not in info.emails:
         raise ValueError(
             f"Certificate email does not match recipient {target_email}. "
             f"Certificate emails: {', '.join(info.emails)}"
@@ -399,17 +405,17 @@ def require_configured(account_email: Optional[str] = None) -> tuple[str, SmimeP
 
 
 def _candidate_recipient_paths(paths: SmimePaths, email: str) -> list[Path]:
-    filename = _recipient_filename(email)
-    recipients_dir = Path(paths.recipients_dir)
+    stems = dict.fromkeys((_recipient_filename(email), auth.account_key(email)))
     return [
-        recipients_dir / f"{filename}.pem",
-        recipients_dir / f"{filename}.cer",
-        recipients_dir / f"{filename}.crt",
+        Path(paths.recipients_dir) / f"{stem}.{extension}"
+        for stem in stems for extension in ("pem", "cer", "crt")
+        if len(f"{stem}.{extension}".encode("utf-8")) <= 255
     ]
 
 
 def recipient_certificates(
     recipients: list[str],
+    directory: Path,
     *,
     account_email: Optional[str] = None,
 ) -> list[str]:
@@ -427,8 +433,14 @@ def recipient_certificates(
                     cert_path = str(candidate)
                     break
         if cert_path:
-            if cert_path not in result:
-                result.append(cert_path)
+            # Validate the exact bytes that OpenSSL will use, even if the user
+            # imports a replacement certificate while composing the draft.
+            snapshot = directory / f"recipient-{len(result)}.pem"
+            snapshot.write_bytes(Path(cert_path).read_bytes())
+            info = certificate_info(snapshot)
+            if recipient not in info.emails or not info.email_protection:
+                raise ValueError(f"Certificate is not valid for recipient {recipient}. Re-import its S/MIME certificate.")
+            result.append(str(snapshot))
         else:
             missing.append(recipient)
 
@@ -609,27 +621,30 @@ def encrypt_mime(
     account_email, _paths = require_configured(account_email)
     # Keep the sender's draft and sent copy decryptable without adding a mail
     # recipient to the outer To/Cc/Bcc headers.
-    certs = recipient_certificates(recipients + [account_email], account_email=account_email)
     # The caller reads the encrypted bytes and is responsible for calling
     # discard_working_dir(); clear.eml holds outgoing cleartext.
     with _managed_working_dir(output_dir, TEMP_PREFIX, keep_on_success=True) as (directory, owned):
         clear_path = directory / "clear.eml"
         encrypted_path = directory / "encrypted.eml"
-        clear_path.write_bytes(mime_bytes)
-        _run_openssl_file(
-            [
-                "smime",
-                "-encrypt",
-                "-aes256",
-                "-in",
-                str(clear_path),
-                "-out",
-                str(encrypted_path),
-                "-outform",
-                "SMIME",
-                *certs,
-            ]
-        )
+        with tempfile.TemporaryDirectory(dir=directory) as certificates:
+            certs = recipient_certificates(
+                recipients + [account_email], Path(certificates), account_email=account_email,
+            )
+            clear_path.write_bytes(mime_bytes)
+            _run_openssl_file(
+                [
+                    "smime",
+                    "-encrypt",
+                    "-aes256",
+                    "-in",
+                    str(clear_path),
+                    "-out",
+                    str(encrypted_path),
+                    "-outform",
+                    "SMIME",
+                    *certs,
+                ]
+            )
         return str(clear_path), str(encrypted_path)
 
 

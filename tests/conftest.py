@@ -1,4 +1,6 @@
 """Tests must never use a developer's real mailbox or account state."""
+from types import SimpleNamespace
+
 import pytest
 
 from msmail.core import auth, graph
@@ -17,4 +19,4 @@ def isolated_account_state(monkeypatch, tmp_path):
 
     monkeypatch.setattr(auth, "_app", no_network)
     monkeypatch.setattr(graph.request, "urlopen", no_network)
-    monkeypatch.setattr(graph.request, "build_opener", no_network)
+    monkeypatch.setattr(graph.request, "build_opener", lambda *handlers: SimpleNamespace(open=graph.request.urlopen))

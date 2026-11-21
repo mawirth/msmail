@@ -46,6 +46,13 @@ Import recipient certificates:
 msmail smime import-recipient --cert alice.pem --email alice@example.com
 ```
 
+The certificate must contain the recipient address and the E-mail Protection
+extended key usage. Use `--email` to select one of several embedded addresses.
+Before encryption, msmail checks the certificate it will pass to OpenSSL.
+Existing certificate filenames continue to work when the address matches.
+If two addresses shared an old filename, import the certificate for each
+address again. New imports store them separately.
+
 Encryption always includes `own-cert.pem`, so the sender can decrypt the draft
 and sent copy. This adds a cryptographic recipient only, not another mail recipient.
 

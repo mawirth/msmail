@@ -144,7 +144,7 @@ def test_recipient_certificates_use_own_cert_for_self_and_recipient_dir_for_othe
     recipients_dir = smime_dir / "recipients"
     recipients_dir.mkdir(parents=True)
     own_cert = smime_dir / "own-cert.pem"
-    own_cert.write_text("own", encoding="utf-8")
+    own_cert.write_text("me", encoding="utf-8")
     alice_cert = recipients_dir / "alice@example.com.pem"
     alice_cert.write_text("alice", encoding="utf-8")
     paths = smime.SmimePaths(
@@ -160,10 +160,14 @@ def test_recipient_certificates_use_own_cert_for_self_and_recipient_dir_for_othe
     monkeypatch.setattr(smime, "require_configured", lambda account_email=None: ("me@example.com", paths))
     monkeypatch.setattr(smime, "verification_material", lambda account_email=None: ("me@example.com", paths))
 
-    assert smime.recipient_certificates(
-        ["alice@example.com", "me@example.com", "alice@example.com"],
+    monkeypatch.setattr(smime, "certificate_info", lambda path: smime.CertificateInfo(
+        "", "", "", "", [Path(path).read_text() + "@example.com"], True,
+    ))
+    selected = smime.recipient_certificates(
+        ["alice@example.com", "me@example.com", "alice@example.com"], tmp_path,
         account_email="me@example.com",
-    ) == [str(alice_cert), str(own_cert)]
+    )
+    assert [Path(path).read_text() for path in selected] == ["alice", "me"]
 
 
 def test_recipient_certificates_reports_missing_cert(monkeypatch, tmp_path):
@@ -184,7 +188,7 @@ def test_recipient_certificates_reports_missing_cert(monkeypatch, tmp_path):
     monkeypatch.setattr(smime, "verification_material", lambda account_email=None: ("me@example.com", paths))
 
     with pytest.raises(ValueError, match="Missing S/MIME recipient certificate"):
-        smime.recipient_certificates(["alice@example.com"], account_email="me@example.com")
+        smime.recipient_certificates(["alice@example.com"], tmp_path, account_email="me@example.com")
 
 
 def test_build_text_mime_contains_expected_headers():
@@ -291,8 +295,12 @@ def test_encrypt_mime_calls_openssl_with_recipient_certs(monkeypatch, tmp_path):
     monkeypatch.setattr(smime, "require_configured", lambda account_email=None: ("me@example.com", paths))
     monkeypatch.setattr(smime, "verification_material", lambda account_email=None: ("me@example.com", paths))
 
+    monkeypatch.setattr(smime, "certificate_info", lambda path: smime.CertificateInfo(
+        "", "", "", "", ["alice@example.com" if Path(path).read_text() == "alice" else "me@example.com"], True,
+    ))
+
     def run_openssl_file(args):
-        calls.append(args)
+        calls.append(args[:-2] + [Path(path).read_text() for path in args[-2:]])
         Path(args[args.index("-out") + 1]).write_text("encrypted", encoding="utf-8")
 
     monkeypatch.setattr(smime, "_run_openssl_file", run_openssl_file)
@@ -317,8 +325,8 @@ def test_encrypt_mime_calls_openssl_with_recipient_certs(monkeypatch, tmp_path):
             str(tmp_path / "encrypted.eml"),
             "-outform",
             "SMIME",
-            str(recipient_cert),
-            paths.cert,
+            "alice",
+            "own-cert.pem",
         ]
     ]
 
@@ -629,14 +637,17 @@ def test_discard_working_dir_refuses_foreign_directories(tmp_path):
     [
         ("alice@example.com", "alice@example.com"),
         ("Alice@Example.COM", "alice@example.com"),
-        ("../../../../tmp/pwned", ".._.._.._.._tmp_pwned"),
-        ("a/b@example.com", "a_b@example.com"),
+        ("../../../../tmp/pwned", None),
+        ("a/b@example.com", None),
     ],
 )
 def test_recipient_filename_cannot_escape_the_recipients_directory(address, expected):
     filename = smime._recipient_filename(address)
 
-    assert filename == expected
+    if expected is not None:
+        assert filename == expected
+    else:
+        assert filename.startswith("%")
     assert "/" not in filename and ".." != filename
     target = Path("/state/smime/recipients") / f"{filename}.pem"
     assert target.resolve().parent == Path("/state/smime/recipients")
@@ -736,3 +747,45 @@ def test_working_directory_lifetime_on_partial_write(monkeypatch, tmp_path, oper
     with pytest.raises(OSError, match='disk full'):
         getattr(smime, operation)(b'synthetic cleartext', **kwargs)
     assert directory.exists() is not owned
+
+
+def test_colliding_legacy_recipient_addresses(monkeypatch, tmp_path):
+    account = "sender@example.invalid"
+    plus = "reader+docs@example.invalid"
+    underscore = "reader_docs@example.invalid"
+    paths = smime.smime_paths(account)
+    store = Path(paths.recipients_dir)
+    store.mkdir(parents=True)
+    monkeypatch.setattr(smime, "require_configured", lambda email: (account, paths))
+    monkeypatch.setattr(smime, "certificate_info", lambda path: smime.CertificateInfo(
+        "", "", "", "", [Path(path).read_text()], True,
+    ))
+
+    def select(*addresses):
+        certs = smime.recipient_certificates(list(addresses), tmp_path, account_email=account)
+        return [Path(cert).read_text() for cert in certs]
+
+    legacy = store / f"{underscore}.pem"
+    legacy.write_text(plus)
+    assert select(plus) == [plus]
+    with pytest.raises(ValueError, match="Re-import"):
+        select(underscore)
+
+    source = tmp_path / "import.pem"
+    for address in (underscore, plus):
+        source.write_text(address)
+        result = smime.import_recipient_certificate(cert=str(source), account_email=account)
+        assert Path(result.path) != legacy
+    assert legacy.read_text() == plus
+    assert select(plus.upper(), underscore) == [plus, underscore]
+
+
+def test_recipient_import_requires_embedded_address_even_with_explicit_email(monkeypatch, tmp_path):
+    monkeypatch.setattr(smime, "certificate_info", lambda path: smime.CertificateInfo(
+        "", "", "", "", [], True,
+    ))
+    with pytest.raises(ValueError, match="email"):
+        smime.import_recipient_certificate(
+            cert=str(tmp_path / "cert.pem"), email="reader@example.invalid",
+            account_email="sender@example.invalid",
+        )

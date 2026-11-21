@@ -27,8 +27,6 @@ SCOPES = [
     "Mail.ReadWrite",
     "Mail.Send",
     "User.Read",
-    "People.Read",
-    "Contacts.Read",
 ]
 
 
