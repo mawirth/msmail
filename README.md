@@ -61,13 +61,16 @@ msmail --help
 You need Python 3.9 or newer, `git` on your `PATH` (pipx clones the repository)
 and, for S/MIME, `openssl`.
 
-Pin a released version, upgrade, or remove it again:
+To install this exact release, use its tag:
 
 ```sh
-pipx install git+https://github.com/mawirth/msmail.git@v0.1.0
-pipx upgrade msmail
-pipx uninstall msmail
+pipx install git+https://github.com/mawirth/msmail.git@v0.1.1
+msmail --version
 ```
+
+An installation from the default branch follows new commits with `pipx upgrade msmail`.
+An installation pinned to a tag stays on that tag. Remove either installation
+with `pipx uninstall msmail`.
 
 From a checkout, for development:
 
@@ -434,6 +437,11 @@ An address mismatch is explicitly displayed and prevents saving attachments with
 Encryption automatically includes your own certificate, so you can decrypt your
 own drafts and sent copies. This does not add your address to To, Cc or Bcc.
 
+msmail rejects Bcc when creating an encrypted message because S/MIME recipient
+identifiers can reveal a blind recipient's identity. Send one encrypted message
+to the visible recipients and a separate message addressed to each blind recipient.
+Recreate any unsent encrypted Bcc drafts made with older versions before sending.
+
 More detail: [docs/SMIME.md](docs/SMIME.md).
 
 ## Automation
@@ -466,7 +474,7 @@ Start with `msmail doctor`, which checks everything the other commands rely on:
 ```console
 $ msmail doctor
 Python:         OK, 3.11.9
-msmail:         OK, 0.1.0
+msmail:         OK, 0.1.1
 Account:        OK, you@example.com
 Token:          OK, you@example.com
 Graph:          OK
@@ -522,7 +530,7 @@ msmail auth --logout        # drops the token and the cached list
 
 ## Status
 
-Version `0.1.0`, pre-release. The commands and JSON output described here work;
+Version `0.1.1`, early CLI release. The commands and JSON output described here work;
 expect rough edges elsewhere.
 
 Known limitations:
@@ -534,9 +542,6 @@ Known limitations:
   attachments over.
 - Encrypted mail is uploaded as one MIME message, so very large encrypted
   payloads depend on what Graph accepts as a draft.
-- With `--encrypt` and `Bcc`, every recipient key is part of the same encrypted
-  message. A To recipient can see that further recipients exist. Send separately
-  if that matters.
 - `list --more` only pages forward. To get back to an earlier page, list again.
 - Interactive `search` results cannot be continued with `list --more`. Use
   `search --page-json` and its cursor for independent pagination. Graph paging

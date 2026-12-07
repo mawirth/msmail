@@ -2,6 +2,7 @@ import typer
 from click import ClickException
 from typer.core import TyperGroup
 
+from msmail import __version__
 from msmail.core import auth as auth_core
 from msmail.core.errors import MsmailError
 
@@ -37,6 +38,20 @@ app = typer.Typer(
     help="Microsoft Graph mail CLI.",
     no_args_is_help=True,
 )
+
+def _print_version(value: bool) -> None:
+    if value:
+        typer.echo(__version__)
+        raise typer.Exit()
+
+
+@app.callback()
+def main(
+    version: bool = typer.Option(False, "--version", is_eager=True, callback=_print_version,
+                                 help="Print the installed msmail version and exit."),
+) -> None:
+    pass
+
 
 app.add_typer(auth.app, name="auth")
 app.add_typer(draft_command.app, name="draft")

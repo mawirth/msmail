@@ -63,6 +63,11 @@ They can be read, sent or deleted, but they cannot be edited with
 `msmail draft edit`. Review long messages as normal drafts before creating the
 signed or encrypted final draft.
 
+When encrypting, keep Bcc empty. A shared S/MIME envelope exposes certificate
+identifiers that can identify blind recipients. Create a separate encrypted
+message addressed to each blind recipient. This applies to new messages,
+replies and forwards. Signing alone supports Bcc.
+
 Signed draft:
 
 ```sh

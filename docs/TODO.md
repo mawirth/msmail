@@ -3,26 +3,7 @@
 Remaining findings from the reviews, updated on 2026-11-15, plus decisions
 worth not re-litigating. Items are roughly ordered by value within each group.
 
-## Security
-
-**`--encrypt` together with `Bcc` discloses that further recipients exist.**
-`_post_smime_draft` encrypts one message against To + Cc + Bcc, so the CMS
-structure carries a `RecipientInfo` per recipient, each with the issuer and
-serial number of that recipient's certificate. A To recipient can read them with
-`openssl cms -cmsout -print`. No mail server can strip this: the entries are
-required for decryption.
-
-This is inherent to S/MIME, not specific to msmail. The fix mail clients use is
-one separately encrypted message per Bcc recipient, which means splitting
-`_post_smime_draft` into per-recipient sends. Documented as a limitation in the
-README for now.
-
 ## Interface
-
-**Use distinct release versions for shipped changes.** The public package still
-reports `0.1.0` across substantial updates. This obscures which code an Orbit
-installation runs and complicates pipx update verification. Introduce a release
-version/tag policy and a scriptable version command before further distribution.
 
 **`draft create` has no `--cc` or `--bcc`.** Only `send` has them; for a draft
 you need a compose file. Asymmetric and easy to trip over.
@@ -79,4 +60,4 @@ operation with no preview. Documented in the README.
   Graph on 2026-07-30: an uploaded MIME draft has its `Bcc:` header parsed into
   the structured `bccRecipients` field, exactly as with a normal JSON draft. A
   control draft created through the JSON path stores the same header. The
-  encryption issue above is separate and real.
+  encrypted draft path rejects Bcc as of 0.1.1.

@@ -305,7 +305,7 @@ def _post_smime_draft(
             mime_entity = Path(signed_path).read_bytes()
 
         if draft.encrypt:
-            recipients = draft.to + draft.cc + draft.bcc
+            recipients = draft.to + draft.cc
             _clear_path, encrypted_path = smime.encrypt_mime(
                 mime_entity,
                 recipients=recipients,
@@ -339,11 +339,20 @@ def _post_smime_draft(
     )
 
 
+def _check_encrypted_recipients(encrypt: bool, bcc: list[str]) -> None:
+    if encrypt and bcc:
+        raise ValueError(
+            "Cannot encrypt a message with Bcc recipients. S/MIME recipient identifiers "
+            "can reveal their identities. Send a separate encrypted message to each blind recipient."
+        )
+
+
 def create_draft(
     draft: compose.ComposeDraft,
     account_email: Optional[str] = None,
     include_signature: bool = True,
 ) -> DraftResult:
+    _check_encrypted_recipients(draft.encrypt, draft.bcc)
     attachments = _attachment_files(draft)
     access_token, account = auth.get_access_token(account_email)
     draft = replace(
@@ -536,6 +545,7 @@ def create_reply_draft(
     account_email: Optional[str] = None,
     include_signature: bool = True,
 ) -> ResponseDraftResult:
+    _check_encrypted_recipients(encrypt, response.bcc)
     message_id, resolved_account = mail.resolve_message_reference(reference, account_email)
     access_token, account = auth.get_access_token(resolved_account)
     if sign or encrypt:
@@ -612,6 +622,7 @@ def create_forward_draft(
 ) -> ResponseDraftResult:
     if not response.to:
         raise ValueError("Forward draft needs at least one To recipient.")
+    _check_encrypted_recipients(encrypt, response.bcc)
     message_id, resolved_account = mail.resolve_message_reference(reference, account_email)
     access_token, account = auth.get_access_token(resolved_account)
     if sign or encrypt:

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from importlib import metadata
 from pathlib import Path
 import shutil
 import subprocess
@@ -9,6 +8,7 @@ import sys
 import tempfile
 from typing import Optional
 
+from msmail import __version__
 from msmail.core import auth
 from msmail.core import graph
 from msmail.core import smime
@@ -25,13 +25,6 @@ class DoctorLine:
 class DoctorReport:
     ok: bool
     lines: list[DoctorLine]
-
-
-def _version() -> str:
-    try:
-        return metadata.version("msmail")
-    except metadata.PackageNotFoundError:
-        return "unknown"
 
 
 def _openssl_version() -> tuple[str, str | None]:
@@ -78,7 +71,7 @@ def _signature_path(account_email: str, suffix: str) -> Path:
 def check(account_email: Optional[str] = None) -> DoctorReport:
     lines = [
         DoctorLine("Python", "OK", sys.version.split()[0]),
-        DoctorLine("msmail", "OK", _version()),
+        DoctorLine("msmail", "OK", __version__),
     ]
 
     active_account = account_email.strip().lower() if account_email else auth.active_email()

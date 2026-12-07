@@ -24,7 +24,8 @@ Use this checklist when preparing subsequent releases.
 
 - Run the manual smoke tests from `docs/DEVELOPMENT.md`.
 - Remove or keep intentionally any live smoke-test drafts in the mailbox.
-- Confirm `pyproject.toml` and `src/msmail/__init__.py` use the same version.
+- Install the release candidate and check that `msmail --version` matches
+  the package version in `pyproject.toml`.
 - Confirm historical/private reference material is not present in this
   repository.
 
@@ -36,19 +37,14 @@ Recommended scheme:
 - `0.2.x`: stabilized S/MIME and folder/search behavior.
 - `1.0.0`: command-line and JSON output compatibility are treated as stable.
 
-Current version:
-
-```text
-0.1.0
-```
-
 ## Git Tags
 
-Choose the next version, update package metadata and the changelog, then create
-an annotated tag for that version. Check existing tags first; do not move an
+Give each release a new version in `pyproject.toml`, date its changelog entry,
+and create an annotated `vX.Y.Z` tag on that commit. Publish the release commit
+and tag together. Check existing tags first; do not move an
 already published release tag.
 
-## Known Limitations for 0.1.0
+## Known Limitations
 
 - S/MIME reply/forward does not quote or attach the original message.
 - `draft edit` preserves existing normal attachments but cannot edit existing

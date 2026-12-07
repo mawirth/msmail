@@ -358,3 +358,50 @@ def test_attachment_upload_failure_reports_retained_draft(monkeypatch, tmp_path)
     monkeypatch.setattr(graph, "post_json", post)
     with pytest.raises(graph.GraphError, match="Draft retained-draft was created, but attachment upload failed"):
         drafts.create_draft(make_draft(attachments=[str(attachment)]), include_signature=False)
+
+
+@pytest.mark.parametrize("command", ["draft", "send", "reply", "reply-all", "forward"])
+def test_encrypted_bcc_rejected_before_mailbox_access(command, tmp_path, monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("Encrypted Bcc reached mailbox authentication")
+
+    monkeypatch.setattr(auth, "get_access_token", forbidden)
+    path = tmp_path / "compose.txt"
+    path.write_text(
+        "To: visible@example.invalid\nBcc: blind@example.invalid\n"
+        "Subject: Example\nEncrypt: yes\n\n---\nTest body\n"
+    )
+    args = {
+        "draft": ["draft", "create", "--file", str(path)],
+        "send": ["send", "--to", "visible@example.invalid", "--bcc", "blind@example.invalid",
+                 "--subject", "Example", "--body", "Test", "--encrypt", "--yes", "--json"],
+        "reply": ["reply", "--id", "example-id", "--file", str(path), "--encrypt"],
+        "reply-all": ["reply", "--id", "example-id", "--all", "--file", str(path), "--encrypt"],
+        "forward": ["forward", "--id", "example-id", "--to", "visible@example.invalid",
+                    "--bcc", "blind@example.invalid", "--body", "Test", "--sign", "--encrypt"],
+    }[command]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 1
+    assert "Cannot encrypt a message with Bcc recipients" in result.output
+    assert "blind@example.invalid" not in result.output
+
+
+def test_signed_only_draft_accepts_bcc(monkeypatch, certificates):
+    from email import message_from_bytes
+
+    fake_auth(monkeypatch)
+    uploaded = []
+    monkeypatch.setattr(graph, "post_mime_json", lambda path, token, data:
+                        uploaded.append(message_from_bytes(data)) or {"id": "signed-draft"})
+    drafts.create_draft(make_draft(sign=True, bcc=["blind@example.invalid"]), include_signature=False)
+    assert uploaded[0]["Bcc"] == "blind@example.invalid"
+    assert uploaded[0].get_content_type() == "multipart/signed"
+    assert all(part["Bcc"] is None for part in uploaded[0].walk() if part is not uploaded[0])
+
+
+def test_version_prints_installed_metadata():
+    from importlib.metadata import version
+
+    result = CliRunner().invoke(app, ["--version"])
+    assert result.exit_code == 0
+    assert result.output == version("msmail") + "\n"

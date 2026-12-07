@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 - 2026-12-07
+
+- Reject Bcc when creating encrypted messages, replies or forwards. S/MIME
+  recipient identifiers in a shared encrypted message can identify blind recipients.
+  Recreate existing encrypted Bcc drafts as separate messages before sending.
+- Add `msmail --version` for scripts and use the installed package version in
+  both the CLI and `doctor`.
 
 - Restrict Graph bearer tokens to the Microsoft Graph HTTPS endpoint and reject
   redirects on authenticated requests, including cached pagination links.
