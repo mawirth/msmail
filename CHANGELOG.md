@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2 - 2026-12-20
+
+- Add optional local pre-upload and pre-send checks with account-specific rules,
+  separate warning confirmations and per-draft results. Include a recipient
+  policy example and a versioned JSON protocol. Check plain text and HTML
+  alternatives separately before sending.
+
 ## 0.1.1 - 2026-12-07
 
 - Reject Bcc when creating encrypted messages, replies or forwards. S/MIME

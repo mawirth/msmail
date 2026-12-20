@@ -3,11 +3,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from msmail.core import auth, graph
+from msmail.core import auth, graph, policy
 
 
 @pytest.fixture(autouse=True)
 def isolated_account_state(monkeypatch, tmp_path):
+    monkeypatch.setattr(policy, "CONFIG", tmp_path / "policy.json")
     state = tmp_path / "msmail-state"
     monkeypatch.setattr(auth, "STATE_DIR", state)
     monkeypatch.setattr(auth, "STATE_FILE", state / "auth-state.json")

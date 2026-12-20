@@ -405,3 +405,22 @@ def test_version_prints_installed_metadata():
     result = CliRunner().invoke(app, ["--version"])
     assert result.exit_code == 0
     assert result.output == version("msmail") + "\n"
+
+
+def test_policy_recognizes_real_smime_envelopes(monkeypatch, certificates):
+    from msmail.core import send_policy
+
+    fake_auth(monkeypatch)
+    uploaded = []
+    monkeypatch.setattr(graph, "post_mime_json", lambda path, token, data:
+                        uploaded.append(data) or {"id": "test-draft"})
+    drafts.create_draft(make_draft(encrypt=True), include_signature=False)
+    drafts.create_draft(make_draft(sign=True), include_signature=False)
+    fields = {"signed", "encrypted", "body", "files"}
+    data, files = send_policy._content(uploaded[0], fields, True)
+    assert data == {"encrypted": True}
+    assert files is None
+    data, files = send_policy._content(uploaded[1], fields, True)
+    assert data["signed"] is True and data["encrypted"] is False
+    assert "Synthetic review message" in data["bodies"][0]["content"]
+    assert files == []

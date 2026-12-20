@@ -1,9 +1,11 @@
+import sys
+
 import typer
 from click import ClickException
 from typer.core import TyperGroup
 
 from msmail import __version__
-from msmail.core import auth as auth_core
+from msmail.core import auth as auth_core, policy
 from msmail.core.errors import MsmailError
 
 from msmail.commands import auth
@@ -22,9 +24,24 @@ from msmail.commands import respond as respond_command
 from msmail.commands import smime as smime_command
 
 
+def _confirm_policy(report: str) -> bool:
+    if not all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)):
+        return False
+    typer.echo(report, err=True)
+    try:
+        return typer.confirm("Approve these policy warnings?", default=False, err=True)
+    except typer.Abort:
+        return False
+
+
 class MailGroup(TyperGroup):
     def invoke(self, ctx):
-        with auth_core.token_session():
+        json_output = "--json" in ctx.args
+
+        def confirm(report: str) -> bool:
+            return not json_output and _confirm_policy(report)
+
+        with auth_core.token_session(), policy.interactive(confirm):
             try:
                 return super().invoke(ctx)
             except (MsmailError, OSError, ValueError) as exc:

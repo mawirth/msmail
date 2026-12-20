@@ -7,11 +7,11 @@ from typing import Optional
 import typer
 from rich.prompt import Confirm
 
-from msmail.commands.common import run_batch
 from msmail.console import console
 from msmail.core import compose
 from msmail.core import drafts
-from msmail.core import mail
+from msmail.core import mail, policy
+from msmail.core.errors import MsmailError
 
 
 app = typer.Typer(
@@ -177,12 +177,28 @@ def send(
         console.print("Send cancelled.")
         raise typer.Exit()
 
-    run_batch(
-        infos,
-        lambda info: drafts.send_draft(info.id, account_email=info.account),
-        identify=lambda info: info.id,
-    )
-
+    sent = []
+    denied = []
+    checked = False
+    for info in infos:
+        try:
+            applied = drafts.send_draft(info.id, account_email=info.account)
+            checked = checked or applied
+        except policy.PolicyError as exc:
+            denied.append(str(exc))
+        except (MsmailError, OSError, ValueError) as exc:
+            progress = ", ".join(sent) or "none"
+            raise MsmailError("\n".join(denied + [
+                f"Operation failed for {info.id}: {exc}. Completed IDs: {progress}. "
+                "Remaining items were not attempted."
+            ])) from exc
+        else:
+            sent.append(info.id)
+    if denied:
+        raise policy.PolicyError("\n".join([f"Sent: {item}" for item in sent] + denied))
+    if checked and len(infos) > 1:
+        for item in sent:
+            console.print(f"Sent: {item}", markup=False)
     console.print(f"{len(infos)} draft(s) sent.")
 
 

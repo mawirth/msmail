@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass, replace
+from io import BytesIO
 import mimetypes
 from pathlib import Path
 from typing import Any, Optional
 
 from msmail.core import auth, compose, graph, render, signature, smime
-from msmail.core import mail
+from msmail.core import mail, policy, send_policy
 from msmail.core.errors import MsmailError
 
 
@@ -73,6 +74,10 @@ class AttachmentFile:
     name: str
     size: int
     content_type: str
+    snapshot: bytes | None = None
+
+    def read(self) -> bytes:
+        return self.snapshot if self.snapshot is not None else self.path.read_bytes()
 
 
 def _recipient(address: str) -> dict[str, Any]:
@@ -192,13 +197,13 @@ def _attachment_file(path_value: str) -> AttachmentFile:
 
 def _attachment_mime_parts(attachments: list[AttachmentFile]) -> list[tuple[str, str, bytes]]:
     return [
-        (attachment.name, attachment.content_type, attachment.path.read_bytes())
+        (attachment.name, attachment.content_type, attachment.read())
         for attachment in attachments
     ]
 
 
 def _simple_attachment_payload(attachment: AttachmentFile) -> dict[str, Any]:
-    content = base64.b64encode(attachment.path.read_bytes()).decode("ascii")
+    content = base64.b64encode(attachment.read()).decode("ascii")
     return {
         "@odata.type": "#microsoft.graph.fileAttachment",
         "name": attachment.name,
@@ -209,6 +214,48 @@ def _simple_attachment_payload(attachment: AttachmentFile) -> dict[str, Any]:
 
 def _attachment_files(draft: compose.ComposeDraft) -> list[AttachmentFile]:
     return [_attachment_file(attachment) for attachment in draft.attachments]
+
+
+def _before_upload(
+    account: str, operation: str, draft: compose.ComposeDraft | compose.ResponseDraft,
+    attachments: list[AttachmentFile],
+) -> list[AttachmentFile]:
+    try:
+        entries = policy.rules("pre-upload", account)
+        if not entries:
+            return attachments
+        # The upload uses immutable bytes, never a path that a checker or
+        # another process could replace after approval.
+        snapshots = []
+        files = []
+        for attachment in attachments:
+            with attachment.path.open("rb") as source:
+                content = source.read(attachment.size + 1)
+            if len(content) != attachment.size:
+                raise policy.PolicyError("Attachment changed before inspection.")
+            snapshots.append(replace(attachment, snapshot=content))
+            files.append(policy.File(attachment.name, attachment.content_type, content))
+        full = isinstance(draft, compose.ComposeDraft)
+        data = {
+            "sender": account,
+            "recipients": {"to": draft.to, "cc": draft.cc, "bcc": draft.bcc},
+            "subject": draft.subject if full else None,
+            "bodies": [{"content": draft.body, "content_type": draft.body_content_type.lower()}],
+            "encrypted": draft.encrypt if full else False,
+            "signed": draft.sign if full else False,
+        }
+        if operation in ("reply", "reply-all"):
+            # Graph resolves addresses from the original message at creation.
+            data["recipients"] = None
+        policy.check(entries, account, operation, data, files, context_complete=operation == "create")
+        for attachment in snapshots:
+            with attachment.path.open("rb") as source:
+                current = source.read(attachment.size + 1)
+            if current != attachment.snapshot:
+                raise policy.PolicyError("Attachment changed during inspection. Retry the operation.")
+        return snapshots
+    except (OSError, policy.PolicyError) as exc:
+        raise policy.PolicyError(f"Not uploaded (pre-upload): {exc}") from exc
 
 
 def _create_upload_session(
@@ -241,7 +288,8 @@ def _upload_large_attachment(
     access_token: str,
 ) -> None:
     upload_url = _create_upload_session(draft_id, attachment, access_token)
-    with attachment.path.open("rb") as handle:
+    stream = BytesIO(attachment.snapshot) if attachment.snapshot is not None else attachment.path.open("rb")
+    with stream as handle:
         offset = 0
         while True:
             chunk = handle.read(UPLOAD_CHUNK_BYTES)
@@ -365,6 +413,7 @@ def create_draft(
         ),
     )
 
+    attachments = _before_upload(account.email, "create", draft, attachments)
     if draft.sign or draft.encrypt:
         return _post_smime_draft(
             draft,
@@ -477,6 +526,7 @@ def update_draft(
             include_signature=include_signature,
         ),
     )
+    attachments = _before_upload(account.email, "edit", draft, attachments)
     draft_path_id = graph.quote_path_segment(draft_id)
     graph.patch_json(
         f"/me/messages/{draft_path_id}",
@@ -501,10 +551,27 @@ def delete_draft(reference: str, account_email: Optional[str] = None) -> DraftIn
     return info
 
 
-def send_draft(draft_id: str, account_email: Optional[str] = None) -> None:
-    access_token, _account = auth.get_access_token(account_email)
-    draft_path_id = graph.quote_path_segment(draft_id)
-    graph.post_empty(f"/me/messages/{draft_path_id}/send", access_token)
+def send_draft(draft_id: str, account_email: Optional[str] = None) -> bool:
+    """Send the draft and report whether pre-send rules applied."""
+    access_token, account = auth.get_access_token(account_email)
+    path = f"/me/messages/{graph.quote_path_segment(draft_id)}"
+
+    def approve() -> None:
+        try:
+            send_policy.approve(entries, path, account.email, access_token)
+        except (graph.GraphError, OSError, ValueError, TypeError, AttributeError) as exc:
+            raise policy.PolicyError("ERROR: cannot check the current draft.") from exc
+
+    try:
+        entries = policy.rules("pre-send", account.email)
+        if entries:
+            approve()
+            graph.post_empty(f"{path}/send", access_token, before_retry=approve)
+        else:
+            graph.post_empty(f"{path}/send", access_token)
+    except policy.PolicyError as exc:
+        raise policy.PolicyError(f"Draft {draft_id} retained, not sent (pre-send): {exc}") from exc
+    return bool(entries)
 
 
 def create_and_send(
@@ -521,6 +588,8 @@ def create_and_send(
         raise MsmailError("Graph created no usable draft ID; message was not sent.")
     try:
         send_draft(created.id, account_email=created.account)
+    except policy.PolicyError:
+        raise
     except MsmailError as exc:
         raise MsmailError(
             f"Draft {created.id} was created but could not be sent: {exc}"
@@ -595,6 +664,7 @@ def create_reply_draft(
         ),
     )
     message_path_id = graph.quote_path_segment(message_id)
+    _before_upload(account.email, "reply-all" if reply_all else "reply", response, [])
     action = "createReplyAll" if reply_all else "createReply"
     draft = graph.post_json(
         f"/me/messages/{message_path_id}/{action}",
@@ -662,6 +732,7 @@ def create_forward_draft(
         ),
     )
     message_path_id = graph.quote_path_segment(message_id)
+    _before_upload(account.email, "forward", response, [])
     draft = graph.post_json(
         f"/me/messages/{message_path_id}/createForward",
         access_token,

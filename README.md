@@ -64,7 +64,7 @@ and, for S/MIME, `openssl`.
 To install this exact release, use its tag:
 
 ```sh
-pipx install git+https://github.com/mawirth/msmail.git@v0.1.1
+pipx install git+https://github.com/mawirth/msmail.git@v0.1.2
 msmail --version
 ```
 
@@ -444,6 +444,16 @@ Recreate any unsent encrypted Bcc drafts made with older versions before sending
 
 More detail: [docs/SMIME.md](docs/SMIME.md).
 
+## Local outgoing mail policies
+
+Optional local programs can check the text and new attachments before upload,
+then inspect the current saved draft before sending. Configure per-account
+rules in `~/.config/msmail/policy.json`. A warning requires separate interactive
+approval even with `--yes`. A blocked send leaves the draft in the mailbox.
+
+See [policy configuration and protocol](docs/POLICY.md) and the
+[example recipient rule](examples/recipient_policy.py).
+
 ## Automation
 
 `send` never opens an editor and, with `--yes`, never prompts:
@@ -474,7 +484,7 @@ Start with `msmail doctor`, which checks everything the other commands rely on:
 ```console
 $ msmail doctor
 Python:         OK, 3.11.9
-msmail:         OK, 0.1.1
+msmail:         OK, 0.1.2
 Account:        OK, you@example.com
 Token:          OK, you@example.com
 Graph:          OK
@@ -530,7 +540,7 @@ msmail auth --logout        # drops the token and the cached list
 
 ## Status
 
-Version `0.1.1`, early CLI release. The commands and JSON output described here work;
+Version `0.1.2`, early CLI release. The commands and JSON output described here work;
 expect rough edges elsewhere.
 
 Known limitations:

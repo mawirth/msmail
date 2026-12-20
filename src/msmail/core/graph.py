@@ -3,7 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import time
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 from urllib import error, parse, request
 
 
@@ -76,6 +76,7 @@ def _request(
     headers: Optional[Mapping[str, str]] = None,
     accept: str = "application/json",
     timeout: int = DEFAULT_TIMEOUT,
+    before_retry: Optional[Callable[[], None]] = None,
 ) -> bytes:
     url = _absolute_url(path, params)
     request_headers = {"Accept": accept}
@@ -103,6 +104,8 @@ def _request(
         except error.HTTPError as exc:
             if exc.code in RETRY_STATUS_CODES and attempt < MAX_ATTEMPTS - 1:
                 time.sleep(_retry_delay(exc, attempt))
+                if before_retry is not None:
+                    before_retry()
                 continue
             detail = exc.read().decode("utf-8", errors="replace")
             raise GraphError(f"Graph request failed: HTTP {exc.code} {exc.reason}: {detail}") from exc
@@ -171,8 +174,10 @@ def post_mime_json(path: str, access_token: str, mime_bytes: bytes) -> dict[str,
     )
 
 
-def post_empty(path: str, access_token: str) -> None:
-    _request("POST", path, access_token=access_token, data=b"")
+def post_empty(
+    path: str, access_token: str, *, before_retry: Optional[Callable[[], None]] = None,
+) -> None:
+    _request("POST", path, access_token=access_token, data=b"", before_retry=before_retry)
 
 
 def patch_json(path: str, access_token: str, body: Mapping[str, Any]) -> None:

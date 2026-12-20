@@ -3,6 +3,7 @@ from __future__ import annotations
 from email import policy
 from email.message import Message
 from email.parser import BytesParser
+from typing import Iterator
 
 from msmail.core import attachments as attachment_files
 from msmail.core import render
@@ -52,6 +53,17 @@ def _find_body_part(message: Message, preferred_type: str) -> Message | None:
 
 def parse_message(mime_bytes: bytes) -> Message:
     return BytesParser(policy=policy.default).parsebytes(mime_bytes)
+
+
+def body_variants(message: Message) -> Iterator[tuple[str, str]]:
+    """Yield every plain or HTML body in MIME order, excluding attachment subtrees."""
+    if message.get_content_disposition() == "attachment" or message.get_content_maintype() == "message":
+        return
+    if message.is_multipart():
+        for part in message.get_payload():
+            yield from body_variants(part)
+    elif message.get_content_type() in ("text/plain", "text/html"):
+        yield _decode_part(message), message.get_content_subtype().lower()
 
 
 def body_content(parsed: Message, prefer_html: bool = False) -> tuple[str, str]:
