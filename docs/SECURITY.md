@@ -50,6 +50,25 @@ private key. Anchors are the system default CA store, the account's own
 `trusted-ca.pem` means trusting it for every incoming signature on that
 account, so add only anchors you would also add to the system store.
 
+## Editor files
+
+An interactive `draft create` or `draft edit` session uses a private temporary
+directory. On POSIX, the directory has mode `0700` and the compose file has
+mode `0600`. The file contains plaintext even for a message that will be
+encrypted. msmail requests that Vim and Neovim disable swap, backup and
+persistent undo files in these sessions. Check your editor and plugins for
+other copies.
+
+A successful save or confirmed discard removes the compose file. If input
+is interrupted or an upload result is uncertain, check the reported recovery
+path. Review the [online draft before retrying](DRAFTS.md#interrupted-uploads-and-recovery)
+and remove any retained plaintext when you finish. Files you supplied yourself
+stay under your control.
+
+Local [policy programs](POLICY.md) run with your permissions and can receive
+the plaintext and new attachments before encryption. Only configure programs
+you trust. Keep credentials and mail content out of their diagnostics.
+
 ## S/MIME Cleartext
 
 Encrypted outgoing mail is encrypted locally before the Graph draft is created.
@@ -62,15 +81,15 @@ msmail read 1 --decrypt
 msmail save-attachments 1 --decrypt
 ```
 
-OpenSSL helper files are written to a private working directory below `/tmp`
-(mode `0700`) and removed again once the result has been read, so decrypted
-mail and outgoing cleartext are not left behind. The content still passes
-through `/tmp`; on shared systems, or where `/tmp` is not adequately protected,
-prefer a `TMPDIR` on local, user-owned storage.
+OpenSSL helpers use private working directories in the system temporary
+directory. Normal signing, verification, encryption and decryption remove
+their working files after use. Set `TMPDIR` to private local storage if
+needed. Exported EML files and saved attachments remain at the destination
+you chose. Attachments saved with `--decrypt` contain plaintext.
 
-`msmail smime test-sign --output-dir` and the other `--output-dir` options are
-the exception: a directory you name yourself belongs to you and is kept for
-inspection, including whatever cleartext it holds.
+`msmail smime test-sign` keeps its test files for inspection, including
+when you omit `--output-dir`. It prints the paths so you can remove them
+when finished.
 
 ## Reporting Vulnerabilities
 

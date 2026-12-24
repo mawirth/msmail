@@ -14,6 +14,10 @@ from typing import Iterator
 SEPARATOR = "---"
 
 
+class EditorExit(ValueError):
+    """A nonzero editor status may signal cancellation or an error."""
+
+
 class ComposeCancelled(Exception):
     pass
 
@@ -143,7 +147,7 @@ def _parse_headers(header_part: str) -> dict[str, list[str]]:
     headers: dict[str, list[str]] = {}
     for raw_line in header_part.splitlines():
         line = raw_line.strip()
-        if not line:
+        if not line or line.startswith("#"):
             continue
         if ":" not in line:
             raise ValueError(f"Invalid compose header: {raw_line}")
@@ -195,10 +199,17 @@ def compose_template(
     subject: str = "",
     attach: str = "",
     attachments: list[str] | None = None,
+    online_attachments: list[str] | None = None,
     body: str = "",
+    sign: bool = False,
+    encrypt: bool = False,
 ) -> str:
     paths = attachments if attachments is not None else ([attach] if attach else [])
     attachment_header = json.dumps(paths, ensure_ascii=False) if paths else ""
+    comments = []
+    if online_attachments:
+        comments.append("# Already attached online (use msmail draft remove-attachment to remove):")
+        comments.extend(f"# {number}. {label}" for number, label in enumerate(online_attachments, start=1))
     return "\n".join(
         [
             f"To: {to}",
@@ -206,8 +217,9 @@ def compose_template(
             f"Bcc: {bcc}",
             f"Subject: {subject}",
             f"Attach: {attachment_header}",
-            "Sign: no",
-            "Encrypt: no",
+            *comments,
+            "Sign: yes" if sign else "Sign: no",
+            "Encrypt: yes" if encrypt else "Encrypt: no",
             "",
             SEPARATOR,
             body,
@@ -242,6 +254,48 @@ def editor_command() -> list[str]:
     return editor.split()
 
 
+def run_editor(path: Path, *, private: bool = False) -> str:
+    command = editor_command()
+    if not command:
+        raise ValueError("Set EDITOR to an editor command.")
+    if private and Path(command[0]).name in {"vim", "nvim", "vi"}:
+        command += ["-n", "-i", "NONE", "-c", "set nobackup nowritebackup noundofile noswapfile"]
+    try:
+        result = subprocess.run(command + [str(path)], check=False)
+    except FileNotFoundError as exc:
+        raise ValueError(f"Editor not found: {command[0]}") from exc
+    finally:
+        if private and path.is_file() and not path.is_symlink():
+            path.chmod(0o600)
+    if result.returncode != 0:
+        raise EditorExit(f"Editor exited with status {result.returncode}.")
+    if private and (path.is_symlink() or not path.is_file()):
+        raise ValueError("The editor did not leave a regular compose file.")
+    return path.read_text(encoding="utf-8")
+
+
+@contextmanager
+def draft_buffer(template: str) -> Iterator[Path]:
+    # The directory also protects the buffer when an editor replaces the file.
+    directory = Path(tempfile.mkdtemp(prefix="msmail-compose-"))
+    path = directory / "draft.md"
+    try:
+        with path.open("x", encoding="utf-8") as handle:
+            path.chmod(0o600)
+            handle.write(template)
+        yield path
+    except BaseException:
+        if path.is_file():
+            logging.getLogger(__name__).warning("Compose file kept at %s", path)
+        raise
+    else:
+        try:
+            path.unlink(missing_ok=True)
+            directory.rmdir()
+        except OSError as exc:
+            logging.getLogger(__name__).warning("Could not clean up compose directory %s (%s)", directory, exc)
+
+
 def _edit_in_editor(template: str, *, prefix: str, parse):
     """Open the template in the configured editor and parse the result.
 
@@ -260,13 +314,7 @@ def _edit_in_editor(template: str, *, prefix: str, parse):
         path = handle.name
 
     try:
-        try:
-            result = subprocess.run(editor_command() + [path], check=False)
-        except FileNotFoundError as exc:
-            raise ValueError(f"Editor not found: {editor_command()[0]}") from exc
-        if result.returncode != 0:
-            raise ValueError(f"Editor exited with status {result.returncode}.")
-        content = Path(path).read_text(encoding="utf-8")
+        content = run_editor(Path(path))
         if content == template:
             Path(path).unlink(missing_ok=True)
             return None
@@ -312,6 +360,20 @@ def edit_compose_interactively(template: str, *, html: bool = False) -> ComposeD
     )
 
 
+def initial_template(
+    *, to: str | None, subject: str | None, body: str | None, body_file: str | None,
+    attachments: list[str] | None, cc: str | None = None, bcc: str | None = None,
+    sign: bool = False, encrypt: bool = False,
+) -> str:
+    if body is not None and body_file is not None:
+        raise ValueError("Use only one of --body or --body-file.")
+    body_text = Path(body_file).read_text(encoding="utf-8") if body_file is not None else body or ""
+    return compose_template(
+        to=to or "", cc=cc or "", bcc=bcc or "", subject=subject or "",
+        attachments=attachments or [], body=body_text, sign=sign, encrypt=encrypt,
+    )
+
+
 def draft_from_inputs(
     *,
     file: str | None = None,
@@ -334,14 +396,10 @@ def draft_from_inputs(
             raise ValueError("--file cannot be combined with recipient, subject, body, attachment options or --edit.")
         draft = read_compose_file(file, html=html)
     else:
-        if body is not None and body_file is not None:
-            raise ValueError("Use only one of --body or --body-file.")
         if not direct and not interactive:
             raise ValueError("Provide --file or direct message options; direct send never opens an editor.")
-        body_text = Path(body_file).read_text(encoding="utf-8") if body_file is not None else body or ""
-        template = compose_template(
-            to=to or "", cc=cc or "", bcc=bcc or "", subject=subject or "",
-            attachments=attachments or [], body=body_text,
+        template = initial_template(
+            to=to, cc=cc, bcc=bcc, subject=subject, body=body, body_file=body_file, attachments=attachments,
         )
         draft = compose_interactively(template, html=html) if edit or not direct else parse_compose_text(template, html=html)
     return replace(draft, sign=sign or draft.sign, encrypt=encrypt or draft.encrypt)

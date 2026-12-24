@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+from collections import Counter
 from dataclasses import dataclass, replace
 from io import BytesIO
 import mimetypes
@@ -9,6 +10,7 @@ from typing import Any, Optional
 
 from msmail.core import auth, compose, graph, render, signature, smime
 from msmail.core import mail, policy, send_policy
+from msmail.core.draft_upload import DraftUpload, fingerprint
 from msmail.core.errors import MsmailError
 
 
@@ -254,6 +256,8 @@ def _before_upload(
             if current != attachment.snapshot:
                 raise policy.PolicyError("Attachment changed during inspection. Retry the operation.")
         return snapshots
+    except policy.WarningDeclined:
+        raise
     except (OSError, policy.PolicyError) as exc:
         raise policy.PolicyError(f"Not uploaded (pre-upload): {exc}") from exc
 
@@ -287,24 +291,33 @@ def _upload_large_attachment(
     attachment: AttachmentFile,
     access_token: str,
 ) -> None:
-    upload_url = _create_upload_session(draft_id, attachment, access_token)
-    stream = BytesIO(attachment.snapshot) if attachment.snapshot is not None else attachment.path.open("rb")
-    with stream as handle:
-        offset = 0
-        while True:
-            chunk = handle.read(UPLOAD_CHUNK_BYTES)
-            if not chunk:
-                break
-            end = offset + len(chunk) - 1
-            graph.put_bytes(
-                upload_url,
-                chunk,
-                headers={
-                    "Content-Length": str(len(chunk)),
-                    "Content-Range": f"bytes {offset}-{end}/{attachment.size}",
-                },
-            )
-            offset = end + 1
+    # Until the last chunk is attempted, an interrupted session cannot have
+    # published the attachment. A later manual retry can start a fresh session.
+    final_chunk = False
+    try:
+        upload_url = _create_upload_session(draft_id, attachment, access_token)
+        stream = BytesIO(attachment.snapshot) if attachment.snapshot is not None else attachment.path.open("rb")
+        with stream as handle:
+            offset = 0
+            while True:
+                chunk = handle.read(UPLOAD_CHUNK_BYTES)
+                if not chunk:
+                    break
+                end = offset + len(chunk) - 1
+                final_chunk = end + 1 == attachment.size
+                graph.put_bytes(
+                    upload_url,
+                    chunk,
+                    headers={
+                        "Content-Length": str(len(chunk)),
+                        "Content-Range": f"bytes {offset}-{end}/{attachment.size}",
+                    },
+                )
+                offset = end + 1
+    except graph.GraphError as exc:
+        if final_chunk:
+            raise
+        raise graph.RequestRejected(str(exc)) from exc
 
 
 def _upload_attachments(
@@ -333,6 +346,7 @@ def _post_smime_draft(
     account_email: str,
     access_token: str,
     attachments: list[AttachmentFile],
+    progress: DraftUpload | None = None,
 ) -> DraftResult:
     mime_entity = smime.build_mime_entity(
         body=draft.body,
@@ -373,11 +387,10 @@ def _post_smime_draft(
         subject=draft.subject,
         entity=mime_entity,
     )
-    response = graph.post_mime_json(
-        "/me/messages",
-        access_token,
-        mime_message,
-    )
+    if progress is None:
+        response = graph.post_mime_json("/me/messages", access_token, mime_message)
+    else:
+        response = progress.post(access_token, mime_message)
     return DraftResult(
         account=account_email,
         id=_created_draft_id(response),
@@ -395,14 +408,57 @@ def _check_encrypted_recipients(encrypt: bool, bcc: list[str]) -> None:
         )
 
 
+def _save_interactive(
+    progress: DraftUpload, token: str, draft: compose.ComposeDraft, attachments: list[AttachmentFile],
+) -> DraftResult:
+    payload = _draft_payload(draft)
+    # Bind each fingerprint to the exact bytes used by both upload transports.
+    pending = []
+    for attachment in attachments:
+        data = attachment.read()
+        if len(data) != attachment.size:
+            raise ValueError(f"Attachment changed: {attachment.name}")
+        pending.append((fingerprint(attachment.name, data), replace(attachment, snapshot=data)))
+    if progress.draft_id is None:
+        progress.post(token, payload)
+    else:
+        progress.resume(token, payload, Counter(key for key, _ in pending))
+
+    completed = progress.uploaded.copy()
+    for key, attachment in pending:
+        if completed[key]:
+            completed[key] -= 1
+            continue
+        try:
+            _upload_attachments(progress.draft_id, [attachment], token)
+        except (OSError, graph.GraphError) as exc:
+            progress.attachment_failed(token, key, exc)
+        progress.uploaded[key] += 1
+
+    return DraftResult(
+        account=progress.account, id=progress.draft_id, subject=draft.subject,
+        to=draft.to, attachments=[item.name for item in attachments],
+    )
+
+
 def create_draft(
     draft: compose.ComposeDraft,
     account_email: Optional[str] = None,
     include_signature: bool = True,
+    *,
+    progress: DraftUpload | None = None,
 ) -> DraftResult:
     _check_encrypted_recipients(draft.encrypt, draft.bcc)
+    if progress and progress.draft_id and (draft.sign or draft.encrypt):
+        raise ValueError("An existing plain draft cannot be converted to S/MIME. Review it online.")
     attachments = _attachment_files(draft)
+    if progress and progress.account:
+        account_email = progress.account
     access_token, account = auth.get_access_token(account_email)
+    if progress:
+        if progress.account and account.email.casefold() != progress.account.strip().casefold():
+            raise ValueError("The mailbox changed during editing. Restore the original account.")
+        progress.account = account.email
     draft = replace(
         draft,
         body=_prepare_body(
@@ -420,7 +476,10 @@ def create_draft(
             account_email=account.email,
             access_token=access_token,
             attachments=attachments,
+            progress=progress,
         )
+    if progress:
+        return _save_interactive(progress, access_token, draft, attachments)
 
     response = graph.post_json("/me/messages", access_token, body=_draft_payload(draft))
     draft_id = _created_draft_id(response)
@@ -466,13 +525,50 @@ def get_draft_info(reference: str, account_email: Optional[str] = None) -> Draft
     )
     info = _draft_info(message, message_id, account.email)
     if not info.is_draft:
-        raise ValueError("Refusing to send: selected message is not a draft.")
+        raise ValueError("The selected message is not a draft.")
     return info
+
+
+def editable_attachments(info: DraftInfo) -> list[mail.AttachmentInfo]:
+    # Graph's hasAttachments flag excludes drafts with only inline images.
+    attachments = mail.list_attachments(info.id, account_email=info.account, metadata_only=True)
+    if any(item.is_smime_signature or item.is_smime_encrypted for item in attachments):
+        raise ValueError("S/MIME drafts cannot be edited. Create a new signed or encrypted draft instead.")
+    return attachments
+
+
+def attachment_label(item: mail.AttachmentInfo) -> str:
+    # Each remote name must occupy exactly one comment line in the template.
+    name = "".join(char if char.isprintable() else " " for char in render.display_text(item.name))
+    size = f"{item.size} bytes"
+    if item.size >= 1024 * 1024:
+        size = f"{item.size / (1024 * 1024):.1f} MiB"
+    elif item.size >= 1024:
+        size = f"{item.size / 1024:.1f} KiB"
+    inline = ", inline" if item.is_inline else ""
+    return f"{name} ({size}{inline})"
+
+
+def remove_attachment(info: DraftInfo, selected: mail.AttachmentInfo) -> None:
+    # The displayed position may have changed while waiting for confirmation.
+    current = get_draft_info(mail.MessageId(info.id), account_email=info.account)
+    if current.id != info.id or current.account != info.account or not selected.id:
+        raise ValueError("Cannot confirm the selected draft or attachment.")
+    if selected not in editable_attachments(current):
+        raise ValueError("The attachment changed or disappeared. Review the current list and try again.")
+    token, account = auth.get_access_token(current.account)
+    if account.email != current.account:
+        raise ValueError("The active mailbox changed.")
+    message_id = graph.quote_path_segment(current.id)
+    attachment_id = graph.quote_path_segment(selected.id)
+    graph.delete_empty(f"/me/messages/{message_id}/attachments/{attachment_id}", token)
 
 
 def compose_template_for_draft(
     reference: str,
     account_email: Optional[str] = None,
+    *,
+    progress: DraftUpload | None = None,
 ) -> tuple[str, DraftInfo, str]:
     """Return the compose template, the draft metadata and the body content type.
 
@@ -486,23 +582,25 @@ def compose_template_for_draft(
         f"/me/messages/{message_path_id}",
         access_token,
         params={
-            "$select": "id,subject,from,sender,toRecipients,ccRecipients,bccRecipients,body,hasAttachments,isDraft"
+            "$select": "id,subject,from,sender,toRecipients,ccRecipients,bccRecipients,body,hasAttachments,isDraft,changeKey"
         },
     )
     info = _draft_info(message, message_id, account.email)
     if not info.is_draft:
         raise ValueError("Refusing to edit: selected message is not a draft.")
-    if info.has_attachments:
-        attachments = mail.list_attachments(info.id, account_email=account.email)
-        if any(attachment.is_smime_signature or attachment.is_smime_encrypted for attachment in attachments):
-            raise ValueError("Drafts created with --sign or --encrypt are MIME drafts and cannot be edited; create a new signed/encrypted draft instead.")
-
+    attachments = editable_attachments(info)
+    if progress is not None:
+        progress.draft_id = info.id
+        progress.account = info.account
+        progress.revision = message.get("changeKey")
+        progress.original_ids = {item.id for item in attachments if item.id}
     body, body_content_type = _editable_body(message.get("body") or {})
     template = compose.compose_template(
         to=", ".join(info.to),
         cc=", ".join(info.cc),
         bcc=", ".join(info.bcc),
         subject=info.subject,
+        online_attachments=[attachment_label(item) for item in attachments],
         body=body,
     )
     return template, info, body_content_type
@@ -513,6 +611,8 @@ def update_draft(
     draft: compose.ComposeDraft,
     account_email: Optional[str] = None,
     include_signature: bool = True,
+    *,
+    progress: DraftUpload | None = None,
 ) -> DraftEditResult:
     _reject_unsupported(draft)
     attachments = _attachment_files(draft)
@@ -526,7 +626,12 @@ def update_draft(
             include_signature=include_signature,
         ),
     )
+    if progress and (not draft_id or progress.draft_id != draft_id or progress.account != account.email):
+        raise ValueError("The mailbox or draft changed during editing.")
     attachments = _before_upload(account.email, "edit", draft, attachments)
+    if progress:
+        saved = _save_interactive(progress, access_token, draft, attachments)
+        return DraftEditResult(saved.account, saved.id, saved.subject, saved.to, saved.attachments)
     draft_path_id = graph.quote_path_segment(draft_id)
     graph.patch_json(
         f"/me/messages/{draft_path_id}",

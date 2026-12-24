@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.3 - 2026-12-24
+
+- Reopen the same editor file after validation errors, policy blocks or
+  confirmed upload failures in interactive `draft create` and `draft edit`.
+  Recheck each attempt and reconcile interrupted attachment uploads.
+- Show separate warning prompts for creation, editing and sending. Declining
+  an upload warning in the draft editor returns directly to the file.
+- Show `Running policy checks...` when an interactive check takes more than
+  half a second.
+- List online attachments as numbered comments in `draft edit`. Add
+  `draft remove-attachment` for interactive selection or removal by ID.
+
+See the [draft guide](docs/DRAFTS.md) for examples and recovery instructions.
+
 ## 0.1.2 - 2026-12-20
 
 - Add optional local pre-upload and pre-send checks with account-specific rules,

@@ -13,6 +13,7 @@ Account-scoped S/MIME material lives under:
   own-cert.pem
   own-key.pem
   ca-bundle.pem
+  trusted-ca.pem       # optional additional trust anchors
   own-fullchain.p12
   recipients/
     alice@example.com.pem
@@ -98,8 +99,9 @@ msmail draft create \
   --encrypt
 ```
 
-For `--encrypt`, attachments are embedded into the local MIME entity before
-encryption. They are not uploaded separately as Graph attachments.
+For `--sign` or `--encrypt`, msmail embeds attachments in the local MIME
+entity before signing or encryption. Graph receives one MIME draft.
+See [draft attachments](DRAFTS.md#attachments) for size limits.
 
 Reply and forward can also be signed/encrypted:
 
@@ -114,7 +116,12 @@ attachments automatically.
 
 ## Incoming Mail
 
-Detect S/MIME markers:
+Verification uses the system trust store, the account CA bundle and any
+additional anchors in `trusted-ca.pem`. You can verify without your own
+private key. For [local EML files](LOCAL_EML.md), specify `--account` to
+include that account's trust anchors.
+
+Use `--attachment-details` to detect S/MIME markers.
 
 ```sh
 msmail list --attachment-details
@@ -149,6 +156,8 @@ available:
     "signed": true,
     "encrypted": true,
     "decrypted": true,
+    "signature_valid": true,
+    "certificate_trusted": true,
     "verified": true,
     "trusted": true,
     "sender_matches": true,
@@ -201,7 +210,7 @@ meaning. See [LOCAL_EML.md](LOCAL_EML.md) for examples and the state definitions
 
 ## Temporary Files
 
-OpenSSL operations use private temporary directories below `/tmp` by default.
+OpenSSL operations use private directories in the system temporary directory.
 Normal reading, verification, decryption and draft creation remove their working
 directories after use. An explicit `--output-dir` and `smime test-sign` keep their
 outputs for inspection. Use a private `TMPDIR` if needed; see [SECURITY.md](SECURITY.md).

@@ -807,12 +807,15 @@ def _attachment_to_info(attachment: dict[str, Any]) -> AttachmentInfo:
     )
 
 
-def list_attachments(message_id: str, account_email: Optional[str] = None) -> list[AttachmentInfo]:
+def list_attachments(
+    message_id: str, account_email: Optional[str] = None, *, metadata_only: bool = False,
+) -> list[AttachmentInfo]:
     access_token, _account = auth.get_access_token(account_email)
     message_path_id = graph.quote_path_segment(message_id)
     attachments = graph.get_all_pages(
         f"/me/messages/{message_path_id}/attachments",
         access_token,
+        params={"$select": "id,name,size,contentType,isInline"} if metadata_only else None,
     )
     return [_attachment_to_info(attachment) for attachment in attachments]
 

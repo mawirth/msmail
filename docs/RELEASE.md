@@ -22,7 +22,10 @@ Use this checklist when preparing subsequent releases.
   .venv/bin/python -m compileall -q src
   ```
 
-- Run the manual smoke tests from `docs/DEVELOPMENT.md`.
+- Compare the [draft guide](DRAFTS.md) and README examples with command help.
+  Update the tagged installation example and remove any released features
+  from the unreleased notice.
+- Run the [manual smoke tests](DEVELOPMENT.md#manual-smoke-tests).
 - Remove or keep intentionally any live smoke-test drafts in the mailbox.
 - Install the release candidate and check that `msmail --version` matches
   the package version in `pyproject.toml`.
@@ -46,13 +49,8 @@ already published release tag.
 
 ## Known Limitations
 
-- S/MIME reply/forward does not quote or attach the original message.
-- `draft edit` preserves existing normal attachments but cannot edit existing
-  S/MIME drafts.
-- S/MIME drafts created with `--sign` or `--encrypt` are readable but not
-  editable; review long messages before creating the S/MIME MIME draft.
-- OpenSSL temporary files are written under `/tmp`.
-- Graph `$search` behavior depends on Microsoft Graph mailbox search semantics.
+Check the [current limitations](../README.md#status) and
+[open items](TODO.md) before publishing release notes.
 
 ## Changelog Template
 

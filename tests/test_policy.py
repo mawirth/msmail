@@ -206,7 +206,7 @@ def test_noninteractive_yes_never_overrides_required_policy(server, tmp_path, mo
 def test_warnings_bundled_block_wins_and_optional_failure_is_configurable(server, tmp_path):
     warnings = [checker(tmp_path, "WARN", name=name) for name in ("one", "two")]
     prompts = []
-    with policy.interactive(lambda prompt: prompts.append(prompt) or True):
+    with policy.interactive(lambda prompt, operation: prompts.append(prompt) or True):
         configure(*warnings, checker(tmp_path, "BLOCK"))
         with pytest.raises(policy.PolicyError, match="BLOCK"):
             drafts.create_draft(draft())
@@ -252,7 +252,7 @@ def test_account_matching_and_invalid_configuration(server, tmp_path):
 
 def test_json_cannot_confirm_even_on_a_terminal(server, tmp_path, monkeypatch):
     configure(checker(tmp_path, "WARN"))
-    monkeypatch.setattr(cli, "_confirm_policy", lambda report: pytest.fail("unexpected prompt"))
+    monkeypatch.setattr(cli, "_confirm_policy", lambda report, operation: pytest.fail("unexpected prompt"))
     result = CliRunner().invoke(cli.app, ["send", "--yes", "--json", "--to", "one@example.invalid",
                                           "--subject", "Example", "--body", "Hello"])
     assert result.exit_code == 1
@@ -263,7 +263,7 @@ def test_json_cannot_confirm_even_on_a_terminal(server, tmp_path, monkeypatch):
 def test_yes_still_requires_separate_interactive_approval(server, tmp_path, monkeypatch):
     configure(checker(tmp_path, "WARN", event="pre-send"))
     prompts = []
-    monkeypatch.setattr(cli, "_confirm_policy", lambda report: prompts.append(report) or True)
+    monkeypatch.setattr(cli, "_confirm_policy", lambda report, operation: prompts.append(report) or True)
     result = CliRunner().invoke(cli.app, ["draft", "send", "--yes", "--id", "draft"])
     assert result.exit_code == 0
     assert len(prompts) == 1 and "test reason" in prompts[0]
@@ -345,7 +345,7 @@ with Path({str(log)!r}).open('a') as output:
     print('addresses', file=output)
 """),
     )
-    with policy.interactive(lambda prompt: pytest.fail("A block takes precedence over warnings")):
+    with policy.interactive(lambda prompt, operation: pytest.fail("A block takes precedence over warnings")):
         with pytest.raises(policy.PolicyError, match=f"BLOCK .* / {blocked}"):
             drafts.send_draft("draft")
     assert log.read_text().splitlines() == ["plain", "html", "addresses"]
@@ -359,7 +359,7 @@ def test_all_body_warnings_share_one_prompt_and_one_send(server, tmp_path):
     server.raw = message.as_bytes()
     configure(checker(tmp_path, "WARN", event="pre-send", fields=["body"]))
     prompts = []
-    with policy.interactive(lambda prompt: prompts.append(prompt) or True):
+    with policy.interactive(lambda prompt, operation: prompts.append(prompt) or True):
         drafts.send_draft("draft")
     assert len(prompts) == 1
     assert "check / plain" in prompts[0] and "check / html" in prompts[0]
@@ -374,3 +374,38 @@ def test_missing_body_does_not_skip_required_rule(server, tmp_path):
     with pytest.raises(policy.PolicyError, match="unavailable fields: body"):
         drafts.send_draft("draft")
     assert not server.writes
+
+
+def test_slow_policy_status_once_per_check_before_prompt(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "interactive_terminal", lambda: True)
+    configure(
+        checker(tmp_path, "WARN", name="upload", code="time.sleep(0.65)"),
+        checker(tmp_path, "ALLOW", name="extra"),
+        checker(tmp_path, "WARN", name="delivery", event="pre-send", code="time.sleep(0.65)"),
+    )
+    result = CliRunner().invoke(cli.app, [
+        "send", "--yes", "--to", "one@example.invalid", "--subject", "Example", "--body", "Hello",
+    ], input="y\ny\n")
+    assert result.exit_code == 0, result.output
+    message = "Running policy checks..."
+    _, upload, send = result.output.split(message)
+    assert "WARN [upload]" in upload and "Upload draft anyway?" in upload
+    assert "WARN [delivery]" in send and "Send message anyway?" in send
+    assert len(server.writes) == 2
+
+
+@pytest.mark.parametrize("mode", ["fast", "off", "redirected", "json"])
+def test_quiet_policy_checks(server, monkeypatch, mode):
+    monkeypatch.setattr(cli, "interactive_terminal", lambda: mode != "redirected")
+    if mode != "off":
+        configure(rule())
+    monkeypatch.setattr(policy, "_invoke", lambda *args: ("ALLOW", "ok"))
+    if mode != "fast":
+        monkeypatch.setattr(cli, "_policy_status", lambda: pytest.fail("unexpected status timer"))
+    args = ["draft", "create", "--to", "one@example.invalid", "--subject", "Example", "--body", "Hello"]
+    if mode == "json":
+        args.append("--json")
+    result = CliRunner().invoke(cli.app, args)
+    assert result.exit_code == 0, result.output
+    assert "Running policy checks..." not in result.output
+    assert len(server.writes) == 1

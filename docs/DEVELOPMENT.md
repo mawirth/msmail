@@ -34,32 +34,9 @@ testing unless that is the explicit purpose of the test.
 
 ## Architecture
 
-```text
-src/msmail/
-  cli.py
-  commands/
-    auth.py
-    draft.py
-    list.py
-    read.py
-    respond.py
-    save_attachments.py
-    search.py
-  core/
-    attachments.py
-    auth.py
-    compose.py
-    drafts.py
-    graph.py
-    mail.py
-    mime.py
-    render.py
-    signature.py
-    smime.py
-```
-
-`commands/` contains Typer-facing command handlers and presentation logic.
-`core/` contains code that should be testable without Typer.
+`src/msmail/cli.py` registers Typer commands. `commands/` contains command
+handlers, prompts and presentation. `core/` contains logic that can be tested
+without Typer.
 
 The root CLI group translates expected `MsmailError`, `OSError` and `ValueError`
 failures into stderr diagnostics with exit status 1. Argument parsing still uses
@@ -75,12 +52,22 @@ reference resolution uses profile state without authenticating.
 Successful Graph mutations are not rolled back or reported as failed merely
 because local list-cache maintenance failed; refresh the list after its warning.
 
-Compose input validation is shared by `send` and `draft create`. Outgoing
-body/signing changes use `dataclasses.replace()` to preserve other draft fields.
-S/MIME working-directory ownership and failure cleanup are managed centrally.
-Editor-created drafts carry a `recovery_file`; wrap the server operation in
-`compose.pending_edit()` to remove it on success or report it on failure.
-Caller-provided files never become owned recovery files.
+`commands/draft.py` runs the [interactive draft loop](DRAFTS.md)
+inside `compose.draft_buffer()`. Parse the saved file on every attempt and
+apply signatures to the outgoing copy. `graph.manual_writes()` disables
+automatic write retries. `core/draft_upload.py` tracks the draft ID, revision,
+original attachment IDs and uploaded file fingerprints within one session.
+Stop on `UncertainDraft` when the result cannot be established.
+
+One-shot editor workflows, including replies and forwards, carry a
+`recovery_file`. Wrap the server operation in `compose.pending_edit()` to
+remove the file on success or report it on failure. Caller-provided files
+never become owned recovery files.
+
+`core/policy.py` groups warnings and passes the operation to the CLI.
+`core/drafts.py` checks outgoing content before upload. `core/send_policy.py`
+checks the current saved draft before sending. See [policy events](POLICY.md#what-each-event-covers).
+The draft editor tests simulate Graph, policy decisions and editor exits.
 
 CLI `--id` options use `mail.MessageId`, a string type that bypasses local
 index/range interpretation throughout nested calls. Resolved numeric references
@@ -123,8 +110,9 @@ Runtime state is intentionally outside the repository:
 
 `last-list.json` is the cache used for numeric references such as `msmail read
 1`. It also carries the Graph continuation cursor for `list --more`, the number
-of messages before the current page, and which command produced it. Every page
-numbers its messages from 1 and replaces the file. `draft send`, `mark`, `move` and `delete` also support range references
+of messages before the current page, and which command produced it. Each
+ordinary listing replaces the file and starts numbering at 1. `--page-json`
+leaves this file alone. `draft send`, `mark`, `move` and `delete` support ranges
 such as `1-4` or `15-20,1-5,7,10-12`; commands with confirmation print every
 affected item before continuing. Scripts should use Graph IDs from `--json`
 instead.

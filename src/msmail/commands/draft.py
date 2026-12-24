@@ -1,16 +1,17 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Optional
 
 import typer
 from rich.prompt import Confirm
 
-from msmail.console import console
+from msmail.console import console, interactive_terminal
 from msmail.core import compose
 from msmail.core import drafts
-from msmail.core import mail, policy
+from msmail.core import graph, mail, policy, render
+from msmail.core.draft_upload import DraftUpload, UncertainDraft
 from msmail.core.errors import MsmailError
 
 
@@ -45,6 +46,75 @@ def _print_draft_summary(info: drafts.DraftInfo) -> None:
         console.print("Attachments: yes")
 
 
+def _confirm_discard() -> bool:
+    return typer.confirm("Discard local changes? (y/N)", default=False, show_default=False, prompt_suffix=" ", err=True)
+
+
+def _edit_again(error: Exception, progress: DraftUpload) -> bool:
+    reason = str(error)
+    if reason.startswith("Invalid compose header:"):
+        reason = "Invalid compose header. Use a colon after the header name."
+    typer.echo(render.display_text(reason), err=True)
+    if progress.draft_id:
+        typer.echo(f"Online draft {progress.draft_id} will be kept.", err=True)
+    while True:
+        choice = typer.prompt("[E]dit again or [D]iscard local input", default="e", err=True).strip().lower()
+        if choice in ("e", "edit"):
+            return True
+        if choice in ("d", "discard") and _confirm_discard():
+            return False
+
+
+def _save_in_editor(
+    template: str, *, html: bool, progress: DraftUpload, editing: bool = False,
+    sign: bool = False, encrypt: bool = False, include_signature: bool = False,
+) -> tuple[compose.ComposeDraft, drafts.DraftResult | drafts.DraftEditResult]:
+    first = True
+    unchanged = False
+    with compose.draft_buffer(template) as path:
+        while True:
+            try:
+                content = compose.run_editor(path, private=True)
+                if first and content == template:
+                    unchanged = True
+                    break
+                draft = compose.parse_compose_text(content, html=html)
+                with graph.manual_writes():
+                    if editing:
+                        result = drafts.update_draft(
+                            progress.draft_id, draft, account_email=progress.account,
+                            include_signature=False, progress=progress,
+                        )
+                    else:
+                        draft = replace(draft, sign=sign or draft.sign, encrypt=encrypt or draft.encrypt)
+                        result = drafts.create_draft(
+                            draft, account_email=progress.account, include_signature=include_signature,
+                            progress=progress,
+                        )
+                return draft, result
+            except compose.EditorExit as exc:
+                typer.echo(str(exc), err=True)
+                if _confirm_discard():
+                    break
+            except policy.WarningDeclined:
+                typer.echo("Nothing uploaded. Returning to the editor.", err=True)
+            except (KeyboardInterrupt, EOFError):
+                if progress.draft_id:
+                    typer.echo(f"Check online draft {progress.draft_id} before continuing.", err=True)
+                raise
+            except UncertainDraft:
+                raise
+            except (ValueError, MsmailError, OSError) as exc:
+                if not _edit_again(exc, progress):
+                    break
+            first = False
+    if editing and unchanged:
+        raise compose.ComposeCancelled("Draft not modified.")
+    if progress.draft_id:
+        raise compose.ComposeCancelled(f"Local edits discarded. Online draft {progress.draft_id} kept.")
+    raise compose.ComposeCancelled("Compose cancelled; no draft created.")
+
+
 @app.command("create")
 def create(
     file: Optional[str] = typer.Option(None, "--file", help="Create draft from compose file."),
@@ -67,18 +137,26 @@ def create(
     account: Optional[str] = typer.Option(None, "--account", help="Mail account email address."),
 ) -> None:
     try:
-        draft = compose.draft_from_inputs(
-            file=file, to=to, subject=subject, body=body, body_file=body_file,
-            attachments=attach, html=html, sign=sign, encrypt=encrypt,
-            edit=edit, interactive=True,
-        )
-
-        with compose.pending_edit(draft):
-            result = drafts.create_draft(
-                draft,
-                account_email=account,
+        direct = any(value is not None for value in (to, subject, body, body_file)) or bool(attach)
+        if file is None and (edit or not direct) and not json_output and interactive_terminal():
+            template = compose.initial_template(
+                to=to, subject=subject, body=body, body_file=body_file, attachments=attach,
+                sign=sign, encrypt=encrypt,
+            )
+            draft, result = _save_in_editor(
+                template, html=html, sign=sign, encrypt=encrypt, progress=DraftUpload(account=account),
                 include_signature=not no_signature,
             )
+        else:
+            draft = compose.draft_from_inputs(
+                file=file, to=to, subject=subject, body=body, body_file=body_file,
+                attachments=attach, html=html, sign=sign, encrypt=encrypt,
+                edit=edit, interactive=True,
+            )
+            with compose.pending_edit(draft):
+                result = drafts.create_draft(
+                    draft, account_email=account, include_signature=not no_signature,
+                )
     except compose.ComposeCancelled as exc:
         console.print(f"{exc}")
         raise typer.Exit()
@@ -111,20 +189,23 @@ def edit(
         raise typer.BadParameter("Use either INDEX_OR_ID or --id.")
 
     try:
-        template, info, body_content_type = drafts.compose_template_for_draft(
-            mail.MessageId(draft_id) if draft_id is not None else reference or "",
-            account_email=account,
-        )
-        # Keep an HTML draft an HTML draft; the template holds its raw markup.
-        updated = compose.edit_compose_interactively(
-            template,
-            html=body_content_type.lower() == "html",
-        )
-        if updated is None:
-            console.print("Draft not modified.")
-            raise typer.Exit()
-        with compose.pending_edit(updated):
-            result = drafts.update_draft(info.id, updated, account_email=info.account, include_signature=False)
+        target = mail.MessageId(draft_id) if draft_id is not None else reference or ""
+        if not json_output and interactive_terminal():
+            progress = DraftUpload()
+            template, info, content_type = drafts.compose_template_for_draft(
+                target, account_email=account, progress=progress,
+            )
+            _, result = _save_in_editor(
+                template, html=content_type.lower() == "html", progress=progress, editing=True,
+            )
+        else:
+            template, info, content_type = drafts.compose_template_for_draft(target, account_email=account)
+            updated = compose.edit_compose_interactively(template, html=content_type.lower() == "html")
+            if updated is None:
+                console.print("Draft not modified.")
+                raise typer.Exit()
+            with compose.pending_edit(updated):
+                result = drafts.update_draft(info.id, updated, account_email=info.account, include_signature=False)
     except compose.ComposeCancelled as exc:
         console.print(f"{exc}")
         raise typer.Exit()
@@ -136,6 +217,59 @@ def edit(
     console.print(f"Draft updated: {result.id}")
     console.print(f"To: {', '.join(result.to)}", markup=False)
     console.print(f"Subject: {result.subject}", markup=False)
+
+
+@app.command("remove-attachment")
+def remove_attachment(
+    reference: Optional[str] = typer.Argument(
+        None, metavar="INDEX_OR_ID", help="Draft number from last list or Graph draft ID.",
+    ),
+    draft_id: Optional[str] = typer.Option(None, "--id", help="Graph draft message ID."),
+    attachment_id: Optional[str] = typer.Option(None, "--attachment-id", help="Graph ID of the attachment to remove."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Remove without confirmation. Requires --attachment-id."),
+    json_output: bool = typer.Option(False, "--json", help="Print JSON output. Requires --yes."),
+    account: Optional[str] = typer.Option(None, "--account", help="Mail account email address."),
+) -> None:
+    """Remove one existing attachment from an online draft."""
+    if bool(reference) == bool(draft_id):
+        raise typer.BadParameter("Use either INDEX_OR_ID or --id.")
+    if json_output and not yes:
+        raise typer.BadParameter("--json requires --yes for attachment removal.")
+    if yes and not attachment_id:
+        raise typer.BadParameter("--yes requires --attachment-id.")
+    target = mail.MessageId(draft_id) if draft_id is not None else reference or ""
+    info = drafts.get_draft_info(target, account_email=account)
+    items = drafts.editable_attachments(info)
+    if not json_output:
+        typer.echo(render.display_text(f"Draft: {info.subject} ({info.account})"))
+    if attachment_id is not None:
+        selected = next((item for item in items if item.id == attachment_id), None)
+        if selected is None:
+            raise ValueError("Attachment ID not found in this draft.")
+    else:
+        if not items:
+            typer.echo("This draft has no attachments.")
+            return
+        for number, item in enumerate(items, start=1):
+            typer.echo(f"  {number}. {drafts.attachment_label(item)}")
+        number = typer.prompt("Attachment number (0 cancels)", type=int, default=0)
+        if number == 0:
+            return
+        if not 1 <= number <= len(items):
+            raise typer.BadParameter("Choose a number from the attachment list.")
+        selected = items[number - 1]
+
+    if not yes and not typer.confirm(f"Remove {drafts.attachment_label(selected)} from this draft?", default=False):
+        typer.echo("Removal cancelled.")
+        return
+    drafts.remove_attachment(info, selected)
+    if json_output:
+        console.print_json(json.dumps({
+            "account": info.account, "id": info.id, "attachment_id": selected.id,
+            "name": selected.name, "removed": True,
+        }))
+    else:
+        typer.echo(f"Removed {drafts.attachment_label(selected)}.")
 
 
 @app.command("send")

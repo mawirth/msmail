@@ -1,7 +1,7 @@
 """Local, opt-in checks for outgoing messages. No mailbox credentials cross the protocol."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from hashlib import sha256
@@ -13,25 +13,34 @@ import stat
 import subprocess
 import sys
 import tempfile
-from typing import Callable, Iterator
+from typing import Callable, ContextManager, Iterator
 
 from msmail.core.errors import MsmailError
 
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "msmail" / "policy.json"
 FIELDS = {"sender", "recipients", "subject", "body", "attachments", "files", "encrypted", "signed"}
-_prompt: ContextVar[Callable[[str], bool] | None] = ContextVar("policy_prompt", default=None)
+_prompt: ContextVar[Callable[[str, str], bool | None] | None] = ContextVar("policy_prompt", default=None)
+_status: ContextVar[Callable[[], ContextManager[None]]] = ContextVar("policy_status", default=nullcontext)
 
 
 class PolicyError(MsmailError):
     """The operation stopped before a write or before sending a saved draft."""
 
 
+class WarningDeclined(PolicyError):
+    """The user explicitly declined an interactive warning."""
+
+
 @contextmanager
-def interactive(confirm: Callable[[str], bool]) -> Iterator[None]:
+def interactive(
+    confirm: Callable[[str, str], bool | None], *, status: Callable[[], ContextManager[None]] = nullcontext,
+) -> Iterator[None]:
     token = _prompt.set(confirm)
+    status_token = _status.set(status)
     try:
         yield
     finally:
+        _status.reset(status_token)
         _prompt.reset(token)
 
 
@@ -167,8 +176,8 @@ def _requests(entries: list[Rule], account: str, operation: str, data: dict,
             yield rule, {**request, "unavailable": unknown}
 
 
-def check(entries: list[Rule], account: str, operation: str, data: dict,
-          files: list[File] | None, *, context_complete: bool = True, prompt_label: str = "") -> None:
+def _evaluate(entries: list[Rule], account: str, operation: str, data: dict,
+              files: list[File] | None, context_complete: bool) -> list[str]:
     warnings = []
     blocks = []
     for rule, request in _requests(entries, account, operation, data, files, context_complete):
@@ -193,9 +202,22 @@ def check(entries: list[Rule], account: str, operation: str, data: dict,
             print(message, file=sys.stderr)
     if blocks:
         raise PolicyError("\n".join(blocks))
+    return warnings
+
+
+def check(entries: list[Rule], account: str, operation: str, data: dict,
+          files: list[File] | None, *, context_complete: bool = True, prompt_label: str = "") -> None:
+    if not entries:
+        return
+    status = _status.get()
+    with status():
+        warnings = _evaluate(entries, account, operation, data, files, context_complete)
     if warnings:
         report = "\n".join(warnings)
         confirm = _prompt.get()
         prompt = f"Draft {prompt_label}\n{report}" if prompt_label else report
-        if confirm is None or not confirm(prompt):
+        answer = confirm(prompt, operation) if confirm else None
+        if answer is False:
+            raise WarningDeclined("Policy warning declined.")
+        if answer is not True:
             raise PolicyError(f"{report}\nExplicit policy confirmation required.")

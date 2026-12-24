@@ -1,18 +1,22 @@
-# msmail Documentation
+# msmail documentation
 
-Start with the root [README](../README.md) for installation and everyday use.
+Start with [installation](../README.md#install) and the [quickstart](../README.md#quickstart).
+The [changelog](../CHANGELOG.md) lists changes by version.
 
-Additional documents:
+## Using msmail
 
-- [Outgoing mail policies](POLICY.md) covers local checks before upload and send.
-- [Local EML](LOCAL_EML.md): offline reading, printable JSON, date provenance
-  and S/MIME verification states.
-- [Pagination](PAGINATION.md): independent JSON pages and opaque cursors for
-  applications such as Orbit.
-- [S/MIME](SMIME.md): certificate setup, signing, encryption, decryption and
-  verification.
-- [Development](DEVELOPMENT.md): local setup, tests, architecture and manual
-  smoke tests.
-- [Release](RELEASE.md): public repository and versioning checklist.
-- [Security](SECURITY.md): repository hygiene, local state and S/MIME cleartext
-  handling.
+| Task | Guide |
+| --- | --- |
+| Find and read messages | [Listing and search](../README.md#reading-mail) · [Numbers and IDs](../README.md#how-it-works) |
+| Write, review and send a message | [Drafts and compose files](DRAFTS.md) · [Replies and forwards](DRAFTS.md#reply-and-forward) |
+| Work with attachments | [Add or remove files](DRAFTS.md#attachments) · [Save files](../README.md#attachments) |
+| Recover after an upload error | [Interrupted uploads](DRAFTS.md#interrupted-uploads-and-recovery) |
+| Archive a message or read it offline | [Export](../README.md#exporting-mail) · [Local EML and JSON](LOCAL_EML.md) |
+| Sign, encrypt or verify mail | [S/MIME](SMIME.md) |
+| Configure checks before upload and delivery | [Warnings](DRAFTS.md#warnings-and-corrections) · [Policy settings and protocol](POLICY.md) |
+| Write a script | [Independent pagination](PAGINATION.md) · [Draft IDs and attachments](DRAFTS.md#automation) · [Direct send](../README.md#automation) |
+| Diagnose problems | [Troubleshooting](../README.md#troubleshooting) · [Local files and security](SECURITY.md) |
+
+## Working on msmail
+
+[Development and tests](DEVELOPMENT.md) · [Open items](TODO.md) · [Release checklist](RELEASE.md) · [Report a vulnerability](SECURITY.md#reporting-vulnerabilities)

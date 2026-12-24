@@ -4,6 +4,13 @@ msmail can run trusted local programs before uploading changes and before
 sending each saved draft. These checks cover msmail on this machine. Outlook,
 other clients and other computers can still send mail independently.
 
+In an interactive terminal, a check lasting longer than half a second prints
+`Running policy checks...` once per step on stderr. Fast checks, `--json`
+and redirected streams skip this status line.
+
+For the prompts and what happens when you decline, see
+[Warnings and corrections](DRAFTS.md#warnings-and-corrections).
+
 ## Configuration
 
 Create `~/.config/msmail/policy.json` or use `$XDG_CONFIG_HOME/msmail/policy.json`
@@ -125,9 +132,11 @@ stderr is discarded.
 - WARN requires a separate affirmative terminal response. Warnings are grouped
   per event and message. A block takes precedence. With `--json` or redirected
   streams warnings stop the operation. `--yes` covers the ordinary send prompt only.
+  Each save in the draft editor triggers fresh checks. Declining a warning
+  before sending keeps the saved draft in the mailbox.
 - BLOCK stops the operation.
 - ERROR applies the configured error behavior. Missing executables, timeouts,
   invalid output, nonzero exits and unknown required data are errors.
 
-Policy refusals produce diagnostics on stderr and exit status 1, including
-partial batch success. Successful commands retain exit status 0.
+Outside the editor, policy refusals produce diagnostics on stderr and exit
+status 1, including partial batch success. Successful commands retain exit status 0.

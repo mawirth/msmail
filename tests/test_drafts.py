@@ -763,7 +763,9 @@ def test_compose_template_for_draft_allows_existing_normal_attachments(monkeypat
     assert info.has_attachments is True
     assert "Subject: Status" in template
     assert "Attach:" in template
-    assert "report.pdf" not in template
+    assert "# 1. report.pdf (123 bytes)" in template
+    assert compose.parse_compose_text(template).attachments == []
+    assert calls[1][2] == {"$select": "id,name,size,contentType,isInline"}
     assert calls[1][0] == "/me/messages/draft%2Fid/attachments"
 
 
@@ -864,6 +866,8 @@ def _stub_draft_fetch(monkeypatch, body):
     )
 
     def get_json(path, access_token, params=None):
+        if path.endswith("/attachments"):
+            return {"value": []}
         if path == "/me/messages/draft%2Fid":
             return {
                 "id": "draft/id",

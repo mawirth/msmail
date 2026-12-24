@@ -1,10 +1,14 @@
-import sys
+from __future__ import annotations
+
+from contextlib import contextmanager, nullcontext
+from threading import Timer
 
 import typer
 from click import ClickException
 from typer.core import TyperGroup
 
 from msmail import __version__
+from msmail.console import interactive_terminal
 from msmail.core import auth as auth_core, policy
 from msmail.core.errors import MsmailError
 
@@ -24,24 +28,37 @@ from msmail.commands import respond as respond_command
 from msmail.commands import smime as smime_command
 
 
-def _confirm_policy(report: str) -> bool:
-    if not all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)):
-        return False
-    typer.echo(report, err=True)
+@contextmanager
+def _policy_status():
+    timer = Timer(0.5, typer.echo, args=("Running policy checks...",), kwargs={"err": True})
+    timer.start()
     try:
-        return typer.confirm("Approve these policy warnings?", default=False, err=True)
-    except typer.Abort:
-        return False
+        yield
+    finally:
+        timer.cancel()
+        timer.join()
+
+
+def _confirm_policy(report: str, operation: str) -> bool | None:
+    if not interactive_terminal():
+        return None
+    question = {
+        "send": "Send message anyway?",
+        "edit": "Upload changes to this draft anyway?",
+    }.get(operation, "Upload draft anyway?")
+    typer.echo(report, err=True)
+    return typer.confirm(f"{question} (y/N)", default=False, show_default=False, prompt_suffix=" ", err=True)
 
 
 class MailGroup(TyperGroup):
     def invoke(self, ctx):
         json_output = "--json" in ctx.args
 
-        def confirm(report: str) -> bool:
-            return not json_output and _confirm_policy(report)
+        def confirm(report: str, operation: str) -> bool | None:
+            return None if json_output else _confirm_policy(report, operation)
 
-        with auth_core.token_session(), policy.interactive(confirm):
+        status = _policy_status if not json_output and interactive_terminal() else nullcontext
+        with auth_core.token_session(), policy.interactive(confirm, status=status):
             try:
                 return super().invoke(ctx)
             except (MsmailError, OSError, ValueError) as exc:

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import base64
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
+import socket
 import time
 from typing import Any, Callable, Mapping, Optional
 from urllib import error, parse, request
@@ -29,6 +32,23 @@ MAX_RETRY_DELAY_SECONDS = 30.0
 
 class GraphError(MsmailError):
     pass
+
+
+class RequestRejected(GraphError):
+    """The request did not reach Graph or Graph explicitly rejected it."""
+
+
+_manual_writes = ContextVar("manual_writes", default=False)
+
+
+@contextmanager
+def manual_writes():
+    """Let an interactive editor control when a failed write is retried."""
+    token = _manual_writes.set(True)
+    try:
+        yield
+    finally:
+        _manual_writes.reset(token)
 
 
 class _NoRedirect(request.HTTPRedirectHandler):
@@ -91,7 +111,8 @@ def _request(
     request_headers.update(headers or {})
     open_request = request.build_opener(_NoRedirect()).open if access_token else request.urlopen
 
-    for attempt in range(MAX_ATTEMPTS):
+    attempts = 1 if method != "GET" and _manual_writes.get() else MAX_ATTEMPTS
+    for attempt in range(attempts):
         graph_request = request.Request(
             url,
             data=data,
@@ -102,13 +123,24 @@ def _request(
             with open_request(graph_request, timeout=timeout) as response:
                 return response.read()
         except error.HTTPError as exc:
-            if exc.code in RETRY_STATUS_CODES and attempt < MAX_ATTEMPTS - 1:
+            if exc.code in RETRY_STATUS_CODES and attempt < attempts - 1:
                 time.sleep(_retry_delay(exc, attempt))
                 if before_retry is not None:
                     before_retry()
                 continue
-            detail = exc.read().decode("utf-8", errors="replace")
-            raise GraphError(f"Graph request failed: HTTP {exc.code} {exc.reason}: {detail}") from exc
+            if _manual_writes.get():
+                # Graph error bodies can echo fields from the submitted mail.
+                exc.close()
+                detail = ""
+            else:
+                detail = ": " + exc.read().decode("utf-8", errors="replace")
+            rejected = (400 <= exc.code < 500 and exc.code != 408) or exc.code in RETRY_STATUS_CODES
+            failure = RequestRejected if rejected else GraphError
+            raise failure(f"Graph request failed: HTTP {exc.code} {exc.reason}{detail}") from exc
+        except error.URLError as exc:
+            if isinstance(exc.reason, (socket.gaierror, ConnectionRefusedError)):
+                raise RequestRejected(f"Graph connection failed: {exc.reason}") from exc
+            raise GraphError(f"Graph request failed: {exc}") from exc
         except Exception as exc:
             raise GraphError(f"Graph request failed: {exc}") from exc
 
