@@ -371,6 +371,9 @@ The current release has these limitations.
 
 ## Development
 
+I use OpenAI Codex to help write and review code, test changes and keep the
+documentation up to date.
+
 [Setup and tests](docs/DEVELOPMENT.md) · [Release checklist](docs/RELEASE.md) · [Open items](docs/TODO.md)
 
 ## Security
